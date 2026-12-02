@@ -42,7 +42,12 @@ func (h *Hub) ClientCount() int {
 
 // Broadcast serialises ev as an SSE frame and delivers it non-blockingly to all clients.
 func (h *Hub) Broadcast(ev feed.Event) {
-	frame := []byte(fmt.Sprintf("data: {\"s\":%q,\"d\":%q}\n\n", ev.S, ev.D))
+	var frame []byte
+	if ev.F {
+		frame = []byte(fmt.Sprintf("data: {\"s\":%q,\"d\":%q,\"f\":true}\n\n", ev.S, ev.D))
+	} else {
+		frame = []byte(fmt.Sprintf("data: {\"s\":%q,\"d\":%q}\n\n", ev.S, ev.D))
+	}
 
 	h.mu.RLock()
 	defer h.mu.RUnlock()

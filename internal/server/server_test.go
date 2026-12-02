@@ -201,6 +201,26 @@ func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 	if dataLine != `data: {"s":"US","d":"DE"}` {
 		t.Fatalf("unexpected SSE event line: %q", dataLine)
 	}
+
+	// Broadcast fallback event and verify "f":true is included
+	hub.Broadcast(feed.Event{S: "CN", D: "US", F: true})
+
+	deadline = time.Now().Add(2 * time.Second)
+	var fallbackLine string
+	for time.Now().Before(deadline) {
+		l, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("failed reading fallback SSE line: %v", readErr)
+		}
+		if strings.HasPrefix(l, "data: ") {
+			fallbackLine = strings.TrimSpace(l)
+			break
+		}
+	}
+
+	if fallbackLine != `data: {"s":"CN","d":"US","f":true}` {
+		t.Fatalf("unexpected fallback SSE event line: %q", fallbackLine)
+	}
 }
 
 func TestHealthzAndSecurityHeaders(t *testing.T) {

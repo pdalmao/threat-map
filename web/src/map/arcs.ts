@@ -8,6 +8,12 @@ export const CYBER_PALETTE = [
   '#67e8f9', // luminous aqua
 ] as const;
 
+export const FALLBACK_PALETTE = [
+  '#ef4444', // signal red
+  '#f87171', // coral red
+  '#fb7185', // rose red
+] as const;
+
 const MAX_ARCS = 60;
 const MAX_RIPPLES = 70;
 const MAX_LABELS = 10;
@@ -21,6 +27,9 @@ export interface ArcItem {
   fadeMs: number;
   impacted: boolean;
   isDomestic: boolean;
+  domesticDir: number;
+  domesticSpan: number;
+  domesticArchHeight: number;
 }
 
 export interface RippleItem {
@@ -54,12 +63,13 @@ export class ThreatScene {
 
   private colourIndex = 0;
 
-  addEvent(src: CountryMeta, dst: CountryMeta, now: number): string {
-    const color = CYBER_PALETTE[this.colourIndex % CYBER_PALETTE.length];
+  addEvent(src: CountryMeta, dst: CountryMeta, now: number, isFallback = false): string {
+    const palette = isFallback ? FALLBACK_PALETTE : CYBER_PALETTE;
+    const color = palette[this.colourIndex % palette.length];
     this.colourIndex += 1;
 
     const isDomestic = src.code === dst.code;
-    const flightMs = isDomestic ? 900 : 1150 + Math.random() * 400;
+    const flightMs = isDomestic ? 750 + Math.random() * 250 : 1150 + Math.random() * 400;
 
     if (this.arcs.length >= MAX_ARCS) {
       this.arcs.shift();
@@ -74,23 +84,18 @@ export class ThreatScene {
       fadeMs: 600,
       impacted: false,
       isDomestic,
+      domesticDir: Math.random() < 0.5 ? -1 : 1,
+      domesticSpan: 14 + Math.random() * 8,
+      domesticArchHeight: 32 + Math.random() * 14,
     });
 
     this.pushRipple({
       coords: src.coords,
       color,
       createdAt: now,
-      durationMs: isDomestic ? 1200 : 650,
-      kind: isDomestic ? 'impact' : 'origin',
+      durationMs: 650,
+      kind: 'origin',
     });
-
-    if (isDomestic && dst.numericId) {
-      this.flashes.set(dst.numericId, {
-        color,
-        createdAt: now,
-        durationMs: 900,
-      });
-    }
 
     this.upsertLabel(src, color, now);
     if (!isDomestic) {
@@ -104,21 +109,19 @@ export class ThreatScene {
     for (const arc of this.arcs) {
       if (!arc.impacted && now - arc.createdAt >= arc.flightMs) {
         arc.impacted = true;
-        if (!arc.isDomestic) {
-          this.pushRipple({
-            coords: arc.dst.coords,
+        this.pushRipple({
+          coords: arc.dst.coords,
+          color: arc.color,
+          createdAt: now,
+          durationMs: 1100,
+          kind: 'impact',
+        });
+        if (arc.dst.numericId) {
+          this.flashes.set(arc.dst.numericId, {
             color: arc.color,
             createdAt: now,
-            durationMs: 1100,
-            kind: 'impact',
+            durationMs: 900,
           });
-          if (arc.dst.numericId) {
-            this.flashes.set(arc.dst.numericId, {
-              color: arc.color,
-              createdAt: now,
-              durationMs: 900,
-            });
-          }
         }
       }
     }

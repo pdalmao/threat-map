@@ -30,6 +30,9 @@ func TestParseRadarResponse_StringNumericAndFiltering(t *testing.T) {
 	if len(corridors) != 2 {
 		t.Fatalf("expected 2 valid corridors, got %d", len(corridors))
 	}
+	if corridors[0].Fallback || corridors[1].Fallback {
+		t.Fatalf("expected parsed Radar corridors to have Fallback=false, got %+v", corridors)
+	}
 	if corridors[0].Src != "US" || corridors[0].Dst != "GB" || corridors[0].Weight < 3.6 {
 		t.Fatalf("unexpected first corridor: %+v", corridors[0])
 	}
@@ -54,8 +57,14 @@ func TestMergeCorridors(t *testing.T) {
 func TestPoller_FallbackAndRefresh(t *testing.T) {
 	// Empty token uses fallback seamlessly.
 	emptyPoller := NewPoller("", time.Minute, 5*time.Minute)
-	if got := emptyPoller.Corridors(); len(got) != len(FallbackCorridors()) {
-		t.Fatalf("expected fallback pool length %d, got %d", len(FallbackCorridors()), len(got))
+	gotFallback := emptyPoller.Corridors()
+	if len(gotFallback) != len(FallbackCorridors()) {
+		t.Fatalf("expected fallback pool length %d, got %d", len(FallbackCorridors()), len(gotFallback))
+	}
+	for _, c := range gotFallback {
+		if !c.Fallback {
+			t.Fatalf("expected fallback corridor to have Fallback=true, got %+v", c)
+		}
 	}
 
 	// Mock Radar server returning L3 and L7 data.

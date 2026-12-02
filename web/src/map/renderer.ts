@@ -341,17 +341,109 @@ export class MapRenderer {
   }
 
   private drawDomesticPing(ctx: CanvasRenderingContext2D, arc: ArcItem, now: number): void {
-    const pt = this.projectPoint(arc.src.coords, 1);
-    if (!pt.visible) {
+    const center = this.projectPoint(arc.src.coords, 1);
+    if (!center.visible) {
       return;
     }
+
     const age = now - arc.createdAt;
-    const p = Math.min(1, age / (arc.flightMs + arc.fadeMs));
-    const alpha = 1 - p;
+    const headT = Math.min(1, age / arc.flightMs);
+    const fadeAlpha = age > arc.flightMs ? Math.max(0, 1 - (age - arc.flightMs) / arc.fadeMs) : 1;
+    if (fadeAlpha <= 0) {
+      return;
+    }
+
+    let sx: number;
+    let sy: number;
+    let cx: number;
+    let cy: number;
+    let ex: number;
+    let ey: number;
+
+    if (this.controls.mode === '2d') {
+      const span = arc.domesticSpan * arc.domesticDir;
+      sx = center.x - span;
+      sy = center.y + 4;
+      ex = center.x + span;
+      ey = center.y + 4;
+      cx = center.x;
+      cy = center.y - arc.domesticArchHeight;
+    } else {
+      const lifted = this.projectPoint(arc.src.coords, 1.14);
+      const nx = lifted.x - center.x;
+      const ny = lifted.y - center.y;
+      const nLen = Math.hypot(nx, ny);
+      const span = arc.domesticSpan * 0.85 * arc.domesticDir;
+
+      if (nLen > 4) {
+        const tx = -ny / nLen;
+        const ty = nx / nLen;
+        sx = center.x - tx * span;
+        sy = center.y - ty * span;
+        ex = center.x + tx * span;
+        ey = center.y + ty * span;
+        cx = center.x + nx * 1.8;
+        cy = center.y + ny * 1.8;
+      } else {
+        sx = center.x - span;
+        sy = center.y;
+        ex = center.x + span;
+        ey = center.y;
+        cx = center.x;
+        cy = center.y - 34;
+      }
+    }
+
+    const steps = 28;
+    const points: Array<{ x: number; y: number; t: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * headT;
+      const u = 1 - t;
+      points.push({
+        x: u * u * sx + 2 * u * t * cx + t * t * ex,
+        y: u * u * sy + 2 * u * t * cy + t * t * ey,
+        t,
+      });
+    }
+
+    const tailStart = Math.max(0, headT - 0.45);
+    this.strokeSimpleTrail(ctx, points, 0, headT, hexToRgba(arc.color, 0.28 * fadeAlpha), 1.2);
+    this.strokeSimpleTrail(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.92 * fadeAlpha), 2.3);
+
+    if (age <= arc.flightMs) {
+      const head = points[points.length - 1];
+      if (head) {
+        this.drawGlowDot(ctx, head.x, head.y, arc.color, fadeAlpha);
+      }
+    }
+  }
+
+  private strokeSimpleTrail(
+    ctx: CanvasRenderingContext2D,
+    points: Array<{ x: number; y: number; t: number }>,
+    minT: number,
+    maxT: number,
+    strokeStyle: string,
+    lineWidth: number,
+  ): void {
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(arc.color, alpha);
-    ctx.fill();
+    let penDown = false;
+    for (const pt of points) {
+      if (pt.t < minT || pt.t > maxT) {
+        penDown = false;
+        continue;
+      }
+      if (!penDown) {
+        ctx.moveTo(pt.x, pt.y);
+        penDown = true;
+      } else {
+        ctx.lineTo(pt.x, pt.y);
+      }
+    }
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.stroke();
   }
 
   private draw2DArc(ctx: CanvasRenderingContext2D, arc: ArcItem, now: number): void {

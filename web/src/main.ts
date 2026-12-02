@@ -8,6 +8,7 @@ import { HudController } from './ui/hud';
 interface StreamPayload {
   s: string;
   d: string;
+  f?: boolean;
 }
 
 function parseQueryFlags(): { mode: MapMode; ticker: boolean } {
@@ -70,7 +71,7 @@ function boot(): void {
       if (!src || !dst) {
         return;
       }
-      const colour = scene.addEvent(src, dst, performance.now());
+      const colour = scene.addEvent(src, dst, performance.now(), Boolean(parsed.f));
       hud.pushTicker(src.name, dst.name, colour);
     };
 

@@ -2,9 +2,10 @@ package feed
 
 // Corridor represents a weighted origin-to-destination country pair.
 type Corridor struct {
-	Src    string
-	Dst    string
-	Weight float64
+	Src      string
+	Dst      string
+	Weight   float64
+	Fallback bool
 }
 
 // fallbackCorridors provides realistic global internet traffic and attack corridors
@@ -68,5 +69,8 @@ var fallbackCorridors = []Corridor{
 func FallbackCorridors() []Corridor {
 	out := make([]Corridor, len(fallbackCorridors))
 	copy(out, fallbackCorridors)
+	for i := range out {
+		out[i].Fallback = true
+	}
 	return out
 }

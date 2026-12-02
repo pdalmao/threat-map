@@ -10,6 +10,7 @@ import (
 type Event struct {
 	S string `json:"s"`
 	D string `json:"d"`
+	F bool   `json:"f,omitempty"`
 }
 
 // CorridorSource supplies weighted origin-to-destination country pairs.
@@ -54,7 +55,7 @@ func (e *Emitter) Start(ctx context.Context) {
 		case <-timer.C:
 			corridors := e.source.Corridors()
 			if c, ok := pickWeighted(corridors); ok {
-				e.emit(Event{S: c.Src, D: c.Dst})
+				e.emit(Event{S: c.Src, D: c.Dst, F: c.Fallback})
 			}
 		}
 	}
