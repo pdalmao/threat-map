@@ -42,15 +42,27 @@ func TestParseRadarResponse_StringNumericAndFiltering(t *testing.T) {
 }
 
 func TestMergeCorridors(t *testing.T) {
-	l3 := []Corridor{{Src: "US", Dst: "GB", Weight: 3.0}, {Src: "CN", Dst: "JP", Weight: 2.0}}
-	l7 := []Corridor{{Src: "US", Dst: "GB", Weight: 1.5}, {Src: "DE", Dst: "FR", Weight: 4.0}}
-
-	merged := MergeCorridors(l3, l7)
-	if len(merged) != 3 {
-		t.Fatalf("expected 3 merged corridors, got %d", len(merged))
+	l3 := []Corridor{
+		{Src: "US", Dst: "GB", Weight: 3.0, Kind: KindL3},
+		{Src: "CN", Dst: "JP", Weight: 2.0, Kind: KindL3},
 	}
-	if merged[0].Src != "US" || merged[0].Dst != "GB" || merged[0].Weight != 4.5 {
-		t.Fatalf("expected merged weight 4.5 for US->GB, got %+v", merged[0])
+	l7 := []Corridor{
+		{Src: "US", Dst: "GB", Weight: 1.5, Kind: KindL7},
+		{Src: "DE", Dst: "FR", Weight: 4.0, Kind: KindL7},
+	}
+	l3Extra := []Corridor{
+		{Src: "US", Dst: "GB", Weight: 1.0, Kind: KindL3},
+	}
+
+	merged := MergeCorridors(l3, l7, l3Extra)
+	if len(merged) != 4 {
+		t.Fatalf("expected 4 distinct (src, dst, kind) corridors, got %d", len(merged))
+	}
+	if merged[0].Src != "US" || merged[0].Dst != "GB" || merged[0].Kind != KindL3 || merged[0].Weight != 4.0 {
+		t.Fatalf("expected merged L3 weight 4.0 for US->GB, got %+v", merged[0])
+	}
+	if merged[2].Src != "US" || merged[2].Dst != "GB" || merged[2].Kind != KindL7 || merged[2].Weight != 1.5 {
+		t.Fatalf("expected separate L7 weight 1.5 for US->GB, got %+v", merged[2])
 	}
 }
 
@@ -64,6 +76,9 @@ func TestPoller_FallbackAndRefresh(t *testing.T) {
 	for _, c := range gotFallback {
 		if !c.Fallback {
 			t.Fatalf("expected fallback corridor to have Fallback=true, got %+v", c)
+		}
+		if c.Kind != KindL3 && c.Kind != KindL7 {
+			t.Fatalf("expected valid Kind on fallback corridor, got %+v", c)
 		}
 	}
 
@@ -90,8 +105,11 @@ func TestPoller_FallbackAndRefresh(t *testing.T) {
 	poller.refresh(context.Background())
 
 	corridors := poller.Corridors()
-	if len(corridors) != 1 || corridors[0].Src != "JP" || corridors[0].Dst != "AU" || corridors[0].Weight != 10.2 {
-		t.Fatalf("expected merged JP->AU weight 10.2, got %+v", corridors)
+	if len(corridors) != 2 {
+		t.Fatalf("expected 2 distinct layer corridors (L3 and L7), got %+v", corridors)
+	}
+	if corridors[0].Kind != KindL3 || corridors[0].Weight != 5.1 || corridors[1].Kind != KindL7 || corridors[1].Weight != 5.1 {
+		t.Fatalf("unexpected L3/L7 corridors: %+v", corridors)
 	}
 
 	// Stale cache beyond TTL falls back automatically.

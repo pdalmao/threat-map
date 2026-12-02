@@ -183,7 +183,7 @@ func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 	}
 
 	// Broadcast event and verify exact JSON frame
-	hub.Broadcast(feed.Event{S: "US", D: "DE"})
+	hub.Broadcast(feed.Event{S: "US", D: "DE", K: feed.KindL3})
 
 	deadline := time.Now().Add(2 * time.Second)
 	var dataLine string
@@ -198,12 +198,12 @@ func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 		}
 	}
 
-	if dataLine != `data: {"s":"US","d":"DE"}` {
+	if dataLine != `data: {"s":"US","d":"DE","k":"l3"}` {
 		t.Fatalf("unexpected SSE event line: %q", dataLine)
 	}
 
 	// Broadcast fallback event and verify "f":true is included
-	hub.Broadcast(feed.Event{S: "CN", D: "US", F: true})
+	hub.Broadcast(feed.Event{S: "CN", D: "US", K: feed.KindL7, F: true})
 
 	deadline = time.Now().Add(2 * time.Second)
 	var fallbackLine string
@@ -218,7 +218,7 @@ func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 		}
 	}
 
-	if fallbackLine != `data: {"s":"CN","d":"US","f":true}` {
+	if fallbackLine != `data: {"s":"CN","d":"US","k":"l7","f":true}` {
 		t.Fatalf("unexpected fallback SSE event line: %q", fallbackLine)
 	}
 }

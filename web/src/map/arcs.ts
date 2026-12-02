@@ -1,18 +1,10 @@
 import type { CountryMeta } from '../data/countries';
 
-export const CYBER_PALETTE = [
-  '#22d3ee', // electric cyan
-  '#10b981', // emerald
-  '#2dd4bf', // neon teal
-  '#34d399', // bright emerald
-  '#67e8f9', // luminous aqua
-] as const;
+export type AttackKind = 'l3' | 'l7';
 
-export const FALLBACK_PALETTE = [
-  '#ef4444', // signal red
-  '#f87171', // coral red
-  '#fb7185', // rose red
-] as const;
+export const COLOR_L3 = '#22d3ee'; // electric cyan — L3/L4 Network DDoS
+export const COLOR_L7 = '#10b981'; // emerald — L7 App / HTTP
+export const COLOR_FALLBACK = '#ef4444'; // signal red — Fallback
 
 const MAX_ARCS = 60;
 const MAX_RIPPLES = 70;
@@ -21,6 +13,8 @@ const MAX_LABELS = 10;
 export interface ArcItem {
   src: CountryMeta;
   dst: CountryMeta;
+  kind: AttackKind;
+  isFallback: boolean;
   color: string;
   createdAt: number;
   flightMs: number;
@@ -28,8 +22,8 @@ export interface ArcItem {
   impacted: boolean;
   isDomestic: boolean;
   domesticDir: number;
-  domesticSpan: number;
-  domesticArchHeight: number;
+  domesticWidth: number;
+  domesticHeight: number;
 }
 
 export interface RippleItem {
@@ -61,15 +55,23 @@ export class ThreatScene {
   labels: LabelItem[] = [];
   flashes: Map<string, CountryFlash> = new Map();
 
-  private colourIndex = 0;
-
-  addEvent(src: CountryMeta, dst: CountryMeta, now: number, isFallback = false): string {
-    const palette = isFallback ? FALLBACK_PALETTE : CYBER_PALETTE;
-    const color = palette[this.colourIndex % palette.length];
-    this.colourIndex += 1;
+  addEvent(
+    src: CountryMeta,
+    dst: CountryMeta,
+    now: number,
+    kind: AttackKind = 'l3',
+    isFallback = false,
+    highlightFallback = true,
+  ): string {
+    const color =
+      isFallback && highlightFallback
+        ? COLOR_FALLBACK
+        : kind === 'l7'
+          ? COLOR_L7
+          : COLOR_L3;
 
     const isDomestic = src.code === dst.code;
-    const flightMs = isDomestic ? 750 + Math.random() * 250 : 1150 + Math.random() * 400;
+    const flightMs = isDomestic ? 850 + Math.random() * 250 : 1150 + Math.random() * 400;
 
     if (this.arcs.length >= MAX_ARCS) {
       this.arcs.shift();
@@ -78,6 +80,8 @@ export class ThreatScene {
     this.arcs.push({
       src,
       dst,
+      kind,
+      isFallback,
       color,
       createdAt: now,
       flightMs,
@@ -85,8 +89,8 @@ export class ThreatScene {
       impacted: false,
       isDomestic,
       domesticDir: Math.random() < 0.5 ? -1 : 1,
-      domesticSpan: 14 + Math.random() * 8,
-      domesticArchHeight: 32 + Math.random() * 14,
+      domesticWidth: 30 + Math.random() * 8,
+      domesticHeight: 44 + Math.random() * 12,
     });
 
     this.pushRipple({

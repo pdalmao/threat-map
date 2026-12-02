@@ -93,18 +93,23 @@ func ParseRadarResponse(r io.Reader) ([]Corridor, error) {
 	return out, nil
 }
 
-// MergeCorridors combines multiple corridor slices, summing weights for matching pairs.
+// MergeCorridors combines multiple corridor slices, summing weights for matching (src, dst, kind) tuples.
 func MergeCorridors(groups ...[]Corridor) []Corridor {
 	type pairKey struct {
-		src string
-		dst string
+		src  string
+		dst  string
+		kind string
 	}
 	weights := make(map[pairKey]float64)
 	order := make([]pairKey, 0)
 
 	for _, group := range groups {
 		for _, c := range group {
-			k := pairKey{src: c.Src, dst: c.Dst}
+			kind := c.Kind
+			if kind == "" {
+				kind = KindL3
+			}
+			k := pairKey{src: c.Src, dst: c.Dst, kind: kind}
 			if _, exists := weights[k]; !exists {
 				order = append(order, k)
 			}
@@ -118,6 +123,7 @@ func MergeCorridors(groups ...[]Corridor) []Corridor {
 			Src:    k.src,
 			Dst:    k.dst,
 			Weight: weights[k],
+			Kind:   k.kind,
 		})
 	}
 	return merged
@@ -229,5 +235,16 @@ func (p *Poller) fetchLayer(ctx context.Context, layer string) ([]Corridor, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
-	return ParseRadarResponse(resp.Body)
+	corridors, err := ParseRadarResponse(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	kind := KindL3
+	if layer == "layer7" {
+		kind = KindL7
+	}
+	for i := range corridors {
+		corridors[i].Kind = kind
+	}
+	return corridors, nil
 }

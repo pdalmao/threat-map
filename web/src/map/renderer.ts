@@ -353,62 +353,59 @@ export class MapRenderer {
       return;
     }
 
-    let sx: number;
-    let sy: number;
-    let cx: number;
-    let cy: number;
-    let ex: number;
-    let ey: number;
+    let upX = 0;
+    let upY = -1;
+    let rightX = 1;
+    let rightY = 0;
 
-    if (this.controls.mode === '2d') {
-      const span = arc.domesticSpan * arc.domesticDir;
-      sx = center.x - span;
-      sy = center.y + 4;
-      ex = center.x + span;
-      ey = center.y + 4;
-      cx = center.x;
-      cy = center.y - arc.domesticArchHeight;
-    } else {
+    if (this.controls.mode === '3d') {
       const lifted = this.projectPoint(arc.src.coords, 1.14);
       const nx = lifted.x - center.x;
       const ny = lifted.y - center.y;
       const nLen = Math.hypot(nx, ny);
-      const span = arc.domesticSpan * 0.85 * arc.domesticDir;
-
       if (nLen > 4) {
-        const tx = -ny / nLen;
-        const ty = nx / nLen;
-        sx = center.x - tx * span;
-        sy = center.y - ty * span;
-        ex = center.x + tx * span;
-        ey = center.y + ty * span;
-        cx = center.x + nx * 1.8;
-        cy = center.y + ny * 1.8;
-      } else {
-        sx = center.x - span;
-        sy = center.y;
-        ex = center.x + span;
-        ey = center.y;
-        cx = center.x;
-        cy = center.y - 34;
+        upX = nx / nLen;
+        upY = ny / nLen;
+        rightX = -upY;
+        rightY = upX;
       }
     }
 
-    const steps = 28;
+    const scale = this.controls.mode === '3d' ? 0.85 : 1;
+    const w = arc.domesticWidth * scale * arc.domesticDir;
+    const h = arc.domesticHeight * scale;
+
+    const p0x = center.x;
+    const p0y = center.y;
+    const p1x = center.x + rightX * w + upX * h;
+    const p1y = center.y + rightY * w + upY * h;
+    const p2x = center.x - rightX * w + upX * h;
+    const p2y = center.y - rightY * w + upY * h;
+    const p3x = center.x;
+    const p3y = center.y;
+
+    const steps = 36;
     const points: Array<{ x: number; y: number; t: number }> = [];
     for (let i = 0; i <= steps; i++) {
       const t = (i / steps) * headT;
       const u = 1 - t;
+      const u2 = u * u;
+      const t2 = t * t;
+      const b0 = u2 * u;
+      const b1 = 3 * u2 * t;
+      const b2 = 3 * u * t2;
+      const b3 = t2 * t;
+
       points.push({
-        x: u * u * sx + 2 * u * t * cx + t * t * ex,
-        y: u * u * sy + 2 * u * t * cy + t * t * ey,
+        x: b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x,
+        y: b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y,
         t,
       });
     }
 
-    const tailStart = Math.max(0, headT - 0.45);
+    const tailStart = Math.max(0, headT - 0.42);
     this.strokeSimpleTrail(ctx, points, 0, headT, hexToRgba(arc.color, 0.28 * fadeAlpha), 1.2);
-    this.strokeSimpleTrail(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.92 * fadeAlpha), 2.3);
+    this.strokeSimpleTrail(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.94 * fadeAlpha), 2.3);
 
     if (age <= arc.flightMs) {
       const head = points[points.length - 1];

@@ -1,10 +1,17 @@
 package feed
 
+// Attack kind constants carried into SSE event payloads.
+const (
+	KindL3 = "l3"
+	KindL7 = "l7"
+)
+
 // Corridor represents a weighted origin-to-destination country pair.
 type Corridor struct {
 	Src      string
 	Dst      string
 	Weight   float64
+	Kind     string
 	Fallback bool
 }
 
@@ -71,6 +78,11 @@ func FallbackCorridors() []Corridor {
 	copy(out, fallbackCorridors)
 	for i := range out {
 		out[i].Fallback = true
+		if i%2 == 0 {
+			out[i].Kind = KindL3
+		} else {
+			out[i].Kind = KindL7
+		}
 	}
 	return out
 }

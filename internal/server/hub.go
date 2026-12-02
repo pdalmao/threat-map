@@ -1,7 +1,7 @@
 package server
 
 import (
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"sync"
 	"time"
@@ -42,12 +42,14 @@ func (h *Hub) ClientCount() int {
 
 // Broadcast serialises ev as an SSE frame and delivers it non-blockingly to all clients.
 func (h *Hub) Broadcast(ev feed.Event) {
-	var frame []byte
-	if ev.F {
-		frame = []byte(fmt.Sprintf("data: {\"s\":%q,\"d\":%q,\"f\":true}\n\n", ev.S, ev.D))
-	} else {
-		frame = []byte(fmt.Sprintf("data: {\"s\":%q,\"d\":%q}\n\n", ev.S, ev.D))
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return
 	}
+	frame := make([]byte, 0, len(payload)+8)
+	frame = append(frame, "data: "...)
+	frame = append(frame, payload...)
+	frame = append(frame, "\n\n"...)
 
 	h.mu.RLock()
 	defer h.mu.RUnlock()

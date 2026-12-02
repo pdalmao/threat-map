@@ -6,10 +6,12 @@ import (
 	"time"
 )
 
-// Event represents a minimal anonymised threat arc payload containing only country codes.
+// Event represents a minimal anonymised threat arc payload containing only country codes,
+// optional attack layer kind ("l3" or "l7"), and fallback marker.
 type Event struct {
 	S string `json:"s"`
 	D string `json:"d"`
+	K string `json:"k,omitempty"`
 	F bool   `json:"f,omitempty"`
 }
 
@@ -55,7 +57,7 @@ func (e *Emitter) Start(ctx context.Context) {
 		case <-timer.C:
 			corridors := e.source.Corridors()
 			if c, ok := pickWeighted(corridors); ok {
-				e.emit(Event{S: c.Src, D: c.Dst, F: c.Fallback})
+				e.emit(Event{S: c.Src, D: c.Dst, K: c.Kind, F: c.Fallback})
 			}
 		}
 	}
@@ -63,7 +65,7 @@ func (e *Emitter) Start(ctx context.Context) {
 
 // Inject forwards an externally ingested country pair immediately into the live stream.
 func (e *Emitter) Inject(src, dst string) {
-	e.emit(Event{S: src, D: dst})
+	e.emit(Event{S: src, D: dst, K: KindL3})
 }
 
 func (e *Emitter) nextDelay() time.Duration {
