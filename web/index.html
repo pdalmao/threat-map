@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Live Threat Map</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2303080f' stroke='%2322d3ee' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%2310b981' stroke-width='1.5' opacity='0.8'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%2322d3ee'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="map-canvas" aria-label="Live global threat map"></canvas>
+
+      <header class="hud-top-left" aria-live="polite">
+        <span id="status-dot" class="status-dot status-connecting" title="Stream status"></span>
+        <span class="hud-title">LIVE THREAT MAP</span>
+      </header>
+
+      <div class="hud-top-right" role="group" aria-label="Map projection">
+        <button id="btn-2d" class="seg-btn active" type="button" aria-pressed="true">2D</button>
+        <button id="btn-3d" class="seg-btn" type="button" aria-pressed="false">3D</button>
+      </div>
+
+      <aside id="ticker" class="hud-ticker" aria-label="Recent country pairs">
+        <ul id="ticker-list" class="ticker-list"></ul>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

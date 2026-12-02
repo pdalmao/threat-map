@@ -1,0 +1,23 @@
+services:
+  threat-map:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: threat-map:latest
+    container_name: threat-map
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      CLOUDFLARE_API_TOKEN: "${CLOUDFLARE_API_TOKEN:-}"
+      RADAR_POLL_INTERVAL: "${RADAR_POLL_INTERVAL:-5m}"
+      RADAR_CACHE_TTL: "${RADAR_CACHE_TTL:-30m}"
+      INGEST_TOKEN: "${INGEST_TOKEN:-}"
+      PING_RATE_MIN: "${PING_RATE_MIN:-3.0}"
+      PING_RATE_MAX: "${PING_RATE_MAX:-5.0}"
+      MAX_SSE_CLIENTS: "${MAX_SSE_CLIENTS:-200}"
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 64m
+    security_opt:
+      - no-new-privileges:true

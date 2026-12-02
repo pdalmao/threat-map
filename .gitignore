@@ -1,0 +1,19 @@
+# Compiled binaries
+/threat-map
+*.exe
+*.out
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies & build output
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
