@@ -10,7 +10,7 @@ import {
   type GeoProjection,
 } from 'd3-geo';
 import { feature } from 'topojson-client';
-import worldAtlas from 'world-atlas/countries-110m.json';
+import worldAtlas from 'visionscarto-world-atlas/world/50m.json';
 import { ThreatScene, type ArcItem } from './arcs';
 import type { MapControls } from './controls';
 
@@ -78,7 +78,15 @@ export class MapRenderer {
       features: WorldFeature[];
     };
 
-    const features2D = rawCountries.features.filter((f) => String(f.id ?? '') !== '010');
+    const normId = (id: string | number | undefined): string => {
+      if (id === undefined || id === null) {
+        return '';
+      }
+      const s = String(id).trim();
+      return /^\d+$/.test(s) ? s.padStart(3, '0') : s;
+    };
+
+    const features2D = rawCountries.features.filter((f) => normId(f.id) !== '010');
     this.allCollection = rawCountries as unknown as GeoPermissibleObjects;
     this.land2DCollection = {
       type: 'FeatureCollection',
@@ -86,8 +94,9 @@ export class MapRenderer {
     } as unknown as GeoPermissibleObjects;
 
     for (const f of rawCountries.features) {
-      if (f.id !== undefined && f.id !== null) {
-        this.featureById.set(String(f.id), f as unknown as GeoPermissibleObjects);
+      const id = normId(f.id);
+      if (id !== '') {
+        this.featureById.set(id, f as unknown as GeoPermissibleObjects);
       }
     }
 
