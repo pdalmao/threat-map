@@ -10,6 +10,21 @@ A lightweight, self-hosted live threat map designed for SOC wallboard displays a
 - **Optional Anonymised Splunk / Firewall Webhook**: Disabled by default (`404`). When enabled with `INGEST_TOKEN`, accepts Bearer-authenticated JSON or native Splunk Alert Webhook payloads, extracts **only** validated ISO 3166-1 alpha-2 country codes, discards all other fields, and blends arcs identically into the live stream.
 - **Self-Contained & Tiny**: Multi-stage `scratch` Docker image containing a single static Go binary (`~15 MB` RAM at idle, `read_only: true`).
 
+## Quick Install (VPS)
+
+Run the interactive installer on any Linux VPS with Git (it will also offer to install Docker if missing):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/pdalmao/threat-map/main/install.sh | bash
+```
+
+You can also run it non-interactively via environment variables:
+
+```bash
+PORT=8080 CLOUDFLARE_API_TOKEN="your_token" \
+  curl -fsSL https://raw.githubusercontent.com/pdalmao/threat-map/main/install.sh | bash
+```
+
 ## Quick Start (Docker Compose)
 
 1. Copy the example environment file if you wish to customise settings:
