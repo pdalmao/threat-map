@@ -1,36 +1,26 @@
 import type { MapMode } from '../map/controls';
 
-export type StreamStatus = 'connecting' | 'live' | 'reconnecting';
-
 const MAX_TICKER_ITEMS = 6;
 
 export class HudController {
-  private statusDot: HTMLElement;
   private btn2D: HTMLButtonElement;
   private btn3D: HTMLButtonElement;
-  private btnRed: HTMLButtonElement;
   private tickerBox: HTMLElement;
   private tickerList: HTMLElement;
   private legendBox: HTMLElement;
-  private legendFallbackItem: HTMLElement;
   private tickerEnabled: boolean;
 
   constructor(
     initialMode: MapMode,
     tickerEnabled: boolean,
     legendEnabled: boolean,
-    initialRedFallback: boolean,
     onModeSelect: (mode: MapMode) => void,
-    onRedToggle: () => void,
   ) {
-    this.statusDot = mustElement('status-dot');
     this.btn2D = mustElement('btn-2d') as HTMLButtonElement;
     this.btn3D = mustElement('btn-3d') as HTMLButtonElement;
-    this.btnRed = mustElement('btn-red') as HTMLButtonElement;
     this.tickerBox = mustElement('ticker');
     this.tickerList = mustElement('ticker-list');
     this.legendBox = mustElement('legend');
-    this.legendFallbackItem = mustElement('legend-fallback');
     this.tickerEnabled = tickerEnabled;
 
     if (!this.tickerEnabled) {
@@ -41,16 +31,9 @@ export class HudController {
     }
 
     this.setMode(initialMode);
-    this.setRedFallback(initialRedFallback);
 
     this.btn2D.addEventListener('click', () => onModeSelect('2d'));
     this.btn3D.addEventListener('click', () => onModeSelect('3d'));
-    this.btnRed.addEventListener('click', () => onRedToggle());
-  }
-
-  setStatus(status: StreamStatus): void {
-    this.statusDot.classList.remove('status-connecting', 'status-live', 'status-reconnecting');
-    this.statusDot.classList.add(`status-${status}`);
   }
 
   setMode(mode: MapMode): void {
@@ -59,12 +42,6 @@ export class HudController {
     this.btn3D.classList.toggle('active', !is2D);
     this.btn2D.setAttribute('aria-pressed', String(is2D));
     this.btn3D.setAttribute('aria-pressed', String(!is2D));
-  }
-
-  setRedFallback(enabled: boolean): void {
-    this.btnRed.classList.toggle('active', enabled);
-    this.btnRed.setAttribute('aria-pressed', String(enabled));
-    this.legendFallbackItem.classList.toggle('hidden', !enabled);
   }
 
   pushTicker(srcName: string, dstName: string, color: string): void {

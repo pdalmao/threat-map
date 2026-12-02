@@ -33,7 +33,6 @@ For wallboard monitors or kiosk browsers, you can control the initial view via q
 - `?mode=3d` — Start in 3D globe mode instead of 2D.
 - `?ticker=0` — Hide the bottom-left `Source → Destination` ticker.
 - `?key=0` — Hide the bottom-right colour key.
-- `?red=0` / `?red=1` — Override whether fallback data is highlighted in red (also toggleable via the top-right **RED** button).
 
 ## Configuration
 

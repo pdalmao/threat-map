@@ -202,24 +202,24 @@ func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 		t.Fatalf("unexpected SSE event line: %q", dataLine)
 	}
 
-	// Broadcast fallback event and verify "f":true is included
-	hub.Broadcast(feed.Event{S: "CN", D: "US", K: feed.KindL7, F: true})
+	// Broadcast L7 event and verify exact JSON frame
+	hub.Broadcast(feed.Event{S: "CN", D: "US", K: feed.KindL7})
 
 	deadline = time.Now().Add(2 * time.Second)
-	var fallbackLine string
+	var l7Line string
 	for time.Now().Before(deadline) {
 		l, readErr := reader.ReadString('\n')
 		if readErr != nil {
-			t.Fatalf("failed reading fallback SSE line: %v", readErr)
+			t.Fatalf("failed reading L7 SSE line: %v", readErr)
 		}
 		if strings.HasPrefix(l, "data: ") {
-			fallbackLine = strings.TrimSpace(l)
+			l7Line = strings.TrimSpace(l)
 			break
 		}
 	}
 
-	if fallbackLine != `data: {"s":"CN","d":"US","k":"l7","f":true}` {
-		t.Fatalf("unexpected fallback SSE event line: %q", fallbackLine)
+	if l7Line != `data: {"s":"CN","d":"US","k":"l7"}` {
+		t.Fatalf("unexpected L7 SSE event line: %q", l7Line)
 	}
 }
 

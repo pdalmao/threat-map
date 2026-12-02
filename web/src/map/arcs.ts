@@ -4,7 +4,6 @@ export type AttackKind = 'l3' | 'l7';
 
 export const COLOR_L3 = '#22d3ee'; // electric cyan — L3/L4 Network DDoS
 export const COLOR_L7 = '#10b981'; // emerald — L7 App / HTTP
-export const COLOR_FALLBACK = '#ef4444'; // signal red — Fallback
 
 const MAX_ARCS = 60;
 const MAX_RIPPLES = 70;
@@ -14,7 +13,6 @@ export interface ArcItem {
   src: CountryMeta;
   dst: CountryMeta;
   kind: AttackKind;
-  isFallback: boolean;
   color: string;
   createdAt: number;
   flightMs: number;
@@ -55,20 +53,8 @@ export class ThreatScene {
   labels: LabelItem[] = [];
   flashes: Map<string, CountryFlash> = new Map();
 
-  addEvent(
-    src: CountryMeta,
-    dst: CountryMeta,
-    now: number,
-    kind: AttackKind = 'l3',
-    isFallback = false,
-    highlightFallback = true,
-  ): string {
-    const color =
-      isFallback && highlightFallback
-        ? COLOR_FALLBACK
-        : kind === 'l7'
-          ? COLOR_L7
-          : COLOR_L3;
+  addEvent(src: CountryMeta, dst: CountryMeta, now: number, kind: AttackKind = 'l3'): string {
+    const color = kind === 'l7' ? COLOR_L7 : COLOR_L3;
 
     const isDomestic = src.code === dst.code;
     const flightMs = isDomestic ? 850 + Math.random() * 250 : 1150 + Math.random() * 400;
@@ -81,7 +67,6 @@ export class ThreatScene {
       src,
       dst,
       kind,
-      isFallback,
       color,
       createdAt: now,
       flightMs,

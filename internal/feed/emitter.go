@@ -6,13 +6,12 @@ import (
 	"time"
 )
 
-// Event represents a minimal anonymised threat arc payload containing only country codes,
-// optional attack layer kind ("l3" or "l7"), and fallback marker.
+// Event represents a minimal anonymised threat arc payload containing only country codes
+// and optional attack layer kind ("l3" or "l7").
 type Event struct {
 	S string `json:"s"`
 	D string `json:"d"`
 	K string `json:"k,omitempty"`
-	F bool   `json:"f,omitempty"`
 }
 
 // CorridorSource supplies weighted origin-to-destination country pairs.
@@ -57,7 +56,15 @@ func (e *Emitter) Start(ctx context.Context) {
 		case <-timer.C:
 			corridors := e.source.Corridors()
 			if c, ok := pickWeighted(corridors); ok {
-				e.emit(Event{S: c.Src, D: c.Dst, K: c.Kind, F: c.Fallback})
+				kind := c.Kind
+				if c.Fallback {
+					if rand.IntN(2) == 0 {
+						kind = KindL3
+					} else {
+						kind = KindL7
+					}
+				}
+				e.emit(Event{S: c.Src, D: c.Dst, K: kind})
 			}
 		}
 	}

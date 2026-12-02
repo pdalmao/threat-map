@@ -14,27 +14,9 @@
     <div id="app">
       <canvas id="map-canvas" aria-label="Live global threat map"></canvas>
 
-      <header class="hud-top-left" aria-live="polite">
-        <span id="status-dot" class="status-dot status-connecting" title="Stream status"></span>
-        <span class="hud-title">LIVE THREAT MAP</span>
-      </header>
-
-      <div class="hud-top-right-group">
-        <button
-          id="btn-red"
-          class="toggle-pill active"
-          type="button"
-          aria-pressed="true"
-          title="Highlight fallback data in red"
-        >
-          <span class="toggle-dot"></span>
-          <span>RED</span>
-        </button>
-
-        <div class="hud-top-right" role="group" aria-label="Map projection">
-          <button id="btn-2d" class="seg-btn active" type="button" aria-pressed="true">2D</button>
-          <button id="btn-3d" class="seg-btn" type="button" aria-pressed="false">3D</button>
-        </div>
+      <div class="hud-top-right" role="group" aria-label="Map projection">
+        <button id="btn-2d" class="seg-btn active" type="button" aria-pressed="true">2D</button>
+        <button id="btn-3d" class="seg-btn" type="button" aria-pressed="false">3D</button>
       </div>
 
       <aside id="ticker" class="hud-ticker" aria-label="Recent country pairs">
@@ -51,11 +33,13 @@
             <span class="legend-dot legend-l7"></span>
             <span>L7 App / HTTP</span>
           </li>
-          <li id="legend-fallback" class="legend-item">
-            <span class="legend-dot legend-fallback"></span>
-            <span>Fallback</span>
-          </li>
         </ul>
+        <div class="legend-source">
+          Data:
+          <a href="https://radar.cloudflare.com" target="_blank" rel="noopener noreferrer">
+            Cloudflare Radar
+          </a>
+        </div>
       </aside>
     </div>
 
