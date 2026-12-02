@@ -5,6 +5,7 @@ const MAX_TICKER_ITEMS = 6;
 export class HudController {
   private btn2D: HTMLButtonElement;
   private btn3D: HTMLButtonElement;
+  private btnAuto: HTMLButtonElement;
   private tickerBox: HTMLElement;
   private tickerList: HTMLElement;
   private legendBox: HTMLElement;
@@ -14,10 +15,13 @@ export class HudController {
     initialMode: MapMode,
     tickerEnabled: boolean,
     legendEnabled: boolean,
+    initialAutoCycle: boolean,
     onModeSelect: (mode: MapMode) => void,
+    onAutoToggle: () => void,
   ) {
     this.btn2D = mustElement('btn-2d') as HTMLButtonElement;
     this.btn3D = mustElement('btn-3d') as HTMLButtonElement;
+    this.btnAuto = mustElement('btn-auto') as HTMLButtonElement;
     this.tickerBox = mustElement('ticker');
     this.tickerList = mustElement('ticker-list');
     this.legendBox = mustElement('legend');
@@ -31,9 +35,11 @@ export class HudController {
     }
 
     this.setMode(initialMode);
+    this.setAutoCycle(initialAutoCycle);
 
     this.btn2D.addEventListener('click', () => onModeSelect('2d'));
     this.btn3D.addEventListener('click', () => onModeSelect('3d'));
+    this.btnAuto.addEventListener('click', () => onAutoToggle());
   }
 
   setMode(mode: MapMode): void {
@@ -42,6 +48,11 @@ export class HudController {
     this.btn3D.classList.toggle('active', !is2D);
     this.btn2D.setAttribute('aria-pressed', String(is2D));
     this.btn3D.setAttribute('aria-pressed', String(!is2D));
+  }
+
+  setAutoCycle(enabled: boolean): void {
+    this.btnAuto.classList.toggle('active', enabled);
+    this.btnAuto.setAttribute('aria-pressed', String(enabled));
   }
 
   pushTicker(srcName: string, dstName: string, color: string): void {

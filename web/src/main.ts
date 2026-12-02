@@ -5,22 +5,67 @@ import { MapControls, type MapMode } from './map/controls';
 import { MapRenderer } from './map/renderer';
 import { HudController } from './ui/hud';
 
+const AUTO_CYCLE_KEY = 'threat-map:auto-cycle';
+const DEFAULT_CYCLE_MS = 30_000;
+const MIN_CYCLE_SEC = 5;
+
 interface StreamPayload {
   s: string;
   d: string;
   k?: string;
 }
 
+function loadStoredAutoCycle(): boolean {
+  try {
+    const saved = window.localStorage.getItem(AUTO_CYCLE_KEY);
+    if (saved === '0') {
+      return false;
+    }
+    if (saved === '1') {
+      return true;
+    }
+  } catch {
+    // Ignore storage errors in restricted kiosk environments.
+  }
+  return true;
+}
+
+function saveAutoCycle(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_CYCLE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors in restricted kiosk environments.
+  }
+}
+
 function parseQueryFlags(): {
   mode: MapMode;
   ticker: boolean;
   legend: boolean;
+  autoCycle: boolean;
+  cycleMs: number;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode: MapMode = params.get('mode')?.toLowerCase() === '3d' ? '3d' : '2d';
   const ticker = params.get('ticker') !== '0';
   const legend = params.get('key') !== '0';
-  return { mode, ticker, legend };
+
+  let autoCycle = loadStoredAutoCycle();
+  let cycleMs = DEFAULT_CYCLE_MS;
+  const cycleParam = params.get('cycle');
+  if (cycleParam !== null) {
+    if (cycleParam === '0') {
+      autoCycle = false;
+    } else {
+      const parsedSec = Number(cycleParam);
+      if (Number.isFinite(parsedSec) && parsedSec > 0) {
+        autoCycle = true;
+        cycleMs = Math.max(MIN_CYCLE_SEC, parsedSec) * 1000;
+      }
+    }
+  }
+
+  return { mode, ticker, legend, autoCycle, cycleMs };
 }
 
 function boot(): void {
@@ -29,16 +74,78 @@ function boot(): void {
     throw new Error('Missing #map-canvas element');
   }
 
-  const { mode, ticker, legend } = parseQueryFlags();
+  const { mode, ticker, legend, autoCycle: initialAuto, cycleMs } = parseQueryFlags();
+  let autoCycle = initialAuto;
+  let cycleTimer: number | null = null;
+  let fadeTimer: number | null = null;
+
   const scene = new ThreatScene();
   const controls = new MapControls(canvas, mode);
-  const hud = new HudController(mode, ticker, legend, (nextMode) => {
-    controls.setMode(nextMode, canvas);
-    hud.setMode(nextMode);
-  });
+
+  const scheduleCycle = (delayMs = cycleMs) => {
+    if (cycleTimer !== null) {
+      window.clearTimeout(cycleTimer);
+      cycleTimer = null;
+    }
+    if (!autoCycle) {
+      return;
+    }
+    cycleTimer = window.setTimeout(() => {
+      if (!autoCycle) {
+        return;
+      }
+      if (document.hidden || controls.isRecentlyInteracted(performance.now())) {
+        scheduleCycle(3000);
+        return;
+      }
+      const nextMode: MapMode = controls.mode === '2d' ? '3d' : '2d';
+      switchMode(nextMode, true);
+      scheduleCycle(cycleMs);
+    }, delayMs);
+  };
+
+  const hud = new HudController(
+    mode,
+    ticker,
+    legend,
+    autoCycle,
+    (nextMode) => {
+      switchMode(nextMode, false);
+      scheduleCycle(cycleMs);
+    },
+    () => {
+      autoCycle = !autoCycle;
+      saveAutoCycle(autoCycle);
+      hud.setAutoCycle(autoCycle);
+      scheduleCycle(cycleMs);
+    },
+  );
+
+  const switchMode = (nextMode: MapMode, smooth: boolean) => {
+    if (fadeTimer !== null) {
+      window.clearTimeout(fadeTimer);
+      fadeTimer = null;
+      canvas.classList.remove('is-switching');
+    }
+    if (!smooth) {
+      controls.setMode(nextMode, canvas);
+      hud.setMode(nextMode);
+      return;
+    }
+    canvas.classList.add('is-switching');
+    fadeTimer = window.setTimeout(() => {
+      fadeTimer = null;
+      controls.setMode(nextMode, canvas);
+      hud.setMode(nextMode);
+      requestAnimationFrame(() => {
+        canvas.classList.remove('is-switching');
+      });
+    }, 160);
+  };
 
   const renderer = new MapRenderer(canvas, scene, controls);
   renderer.start();
+  scheduleCycle(cycleMs);
 
   let eventSource: EventSource | null = null;
   let reconnectTimer: number | null = null;

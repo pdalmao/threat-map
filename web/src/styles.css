@@ -42,6 +42,11 @@ body {
   width: 100%;
   height: 100%;
   touch-action: none;
+  transition: opacity 0.22s ease;
+}
+
+#map-canvas.is-switching {
+  opacity: 0.25;
 }
 
 #map-canvas.is-3d {
@@ -88,6 +93,13 @@ body {
   background: rgba(34, 211, 238, 0.18);
   color: #a5f3fc;
   box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.35);
+}
+
+.seg-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 3px;
+  background: rgba(34, 211, 238, 0.22);
 }
 
 .hud-ticker {

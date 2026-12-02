@@ -40,6 +40,10 @@ export class MapControls {
     this.rotation[0] = (this.rotation[0] + AUTO_SPIN_DEG_PER_SEC * dtSec) % 360;
   }
 
+  isRecentlyInteracted(now: number, idleMs = 5000): boolean {
+    return this.isDragging || (this.lastInteractAt > 0 && now - this.lastInteractAt < idleMs);
+  }
+
   private syncCanvasClass(canvas: HTMLCanvasElement): void {
     canvas.classList.toggle('is-3d', this.mode === '3d');
     canvas.classList.toggle('is-dragging', this.isDragging);

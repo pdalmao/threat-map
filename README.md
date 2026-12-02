@@ -46,6 +46,7 @@ PORT=8080 CLOUDFLARE_API_TOKEN="your_token" \
 For wallboard monitors or kiosk browsers, you can control the initial view via query parameters:
 
 - `?mode=3d` — Start in 3D globe mode instead of 2D.
+- `?cycle=0` / `?cycle=30` — Disable periodic 2D ↔ 3D view cycling, or set the interval in seconds (default `30`, minimum `5`; also toggleable via the top-right **AUTO** button).
 - `?ticker=0` — Hide the bottom-left `Source → Destination` ticker.
 - `?key=0` — Hide the bottom-right colour key.
 
