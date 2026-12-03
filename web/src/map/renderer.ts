@@ -60,7 +60,7 @@ const TIERS: readonly QualityTier[] = [
     useDotGlobe: false,
   },
   {
-    fps: 24,
+    fps: 0, // Unlocked in low-power mode unless capped via ?fps=
     maxPixels: 1920 * 1080,
     maxDpr: 1,
     maxArcs: 20,
@@ -394,10 +394,15 @@ export class MapRenderer {
     }
 
     const tier = TIERS[this.tierIndex];
-    const effectiveFps = this.maxFps ? Math.min(tier.fps, this.maxFps) : tier.fps;
-    const minIntervalMs = 1000 / effectiveFps - 1;
+    const effectiveFps =
+      this.maxFps !== undefined
+        ? tier.fps > 0
+          ? Math.min(tier.fps, this.maxFps)
+          : this.maxFps
+        : tier.fps;
+    const minIntervalMs = effectiveFps > 0 ? 1000 / effectiveFps - 1 : 0;
 
-    if (this.lastRenderTime === 0 || now - this.lastRenderTime >= minIntervalMs) {
+    if (effectiveFps === 0 || this.lastRenderTime === 0 || now - this.lastRenderTime >= minIntervalMs) {
       const dtSec = Math.min(0.1, (now - this.lastFrameTime) / 1000);
       this.lastFrameTime = now;
       this.lastRenderTime = now;
