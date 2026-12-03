@@ -5,7 +5,7 @@ A lightweight, self-hosted live threat map designed for SOC wallboard displays a
 ## Key Features
 
 - **Zero Disk Storage**: Strictly in-memory polling and SSE fan-out. No database, no log files, and no IP address storage.
-- **2D Flat Map & 3D Globe Toggle**: Full-bleed dark cyan/emerald 2D `geoNaturalEarth1` map by default, with a one-click toggle to an interactive auto-rotating 3D orthographic globe.
+- **2D Wireframe Map & 3D Holographic Globe**: Crisp glowing cyan 2D wireframe coastlines (`geoNaturalEarth1`) by default, paired with an interactive auto-rotating 3D dot-matrix globe and dirty-rect backdrop restoration for smooth frame rates on low-power SOC displays.
 - **Cloudflare Radar Integration**: Polls free Cloudflare Radar Layer 3 and Layer 7 top attack origin-to-destination country pairs in memory on a shared timer, seamlessly falling back to a realistic weighted global corridor pool if unconfigured or unreachable.
 - **Optional Anonymised Splunk / Firewall Webhook**: Disabled by default (`404`). When enabled with `INGEST_TOKEN`, accepts Bearer-authenticated JSON or native Splunk Alert Webhook payloads, extracts **only** validated ISO 3166-1 alpha-2 country codes, discards all other fields, and blends arcs identically into the live stream.
 - **Self-Contained & Tiny**: Multi-stage `scratch` Docker image containing a single static Go binary (`~15 MB` RAM at idle, `read_only: true`).
@@ -49,13 +49,7 @@ For wallboard monitors or kiosk browsers, you can control the initial view via q
 - `?cycle=0` / `?cycle=30` — Disable periodic 2D ↔ 3D view cycling, or set the interval in seconds (default `30`, minimum `5`; also toggleable via the top-right **AUTO** button).
 - `?ticker=0` — Hide the bottom-left `Source → Destination` ticker.
 - `?key=0` — Hide the bottom-right colour key.
-- `?perf=low` / `?perf=high` — Force low-power full-4K stylised mode (`hybrid` style, 24 FPS, minimal RAM with no offscreen backdrop bitmap) or full-detail vector rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
-- `?style=auto|vector|hybrid|wireframe|scanline|dots|minimal` — Override the map visual style for previewing or permanent wallboard use (`auto` uses `vector` normally and `hybrid` in low-power mode; all stylised modes render at native 4K resolution with no offscreen backdrop bitmap).
-  - `hybrid`: Crisp vector coastlines + faint interior borders in 2D, paired with the holographic dot-matrix 3D globe.
-  - `wireframe`: Glowing cyan tactical coastlines and borders on pure obsidian (2D & 3D, zero landmass fill).
-  - `scanline`: Horizontal radar scanline landmass shading in 2D + latitude-banded dot-matrix 3D globe.
-  - `dots`: Screen-space hexagonal honeycomb dot-matrix in 2D + holographic dot-matrix 3D globe.
-  - `minimal`: Clean dark landmasses and coastline strokes with no interior borders or grid lines.
+- `?perf=low` / `?perf=high` — Force low-power mode (`1080p`, 24 FPS, fewer concurrent arcs, single impact ripples) or full 4K 60 FPS rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
 - `?fps=30` — Cap the render frame rate (`10`–`60`) to reduce CPU load on low-power SOC TV screens or kiosk displays.
 
 ## Configuration
