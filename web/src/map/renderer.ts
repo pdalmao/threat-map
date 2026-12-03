@@ -11,6 +11,7 @@ import { feature, mesh } from 'topojson-client';
 import worldAtlas from 'visionscarto-world-atlas/world/110m.json';
 import { ARC_STEPS, COLOR_L7, ThreatScene, type ArcItem } from './arcs';
 import type { MapControls, MapMode } from './controls';
+import { buildDotMatrix, type DotMatrixData } from './dotmatrix';
 
 export type PerfMode = 'auto' | 'high' | 'low';
 
@@ -27,6 +28,7 @@ interface QualityTier {
   maxRipples: number;
   draw3DGraticule: boolean;
   doubleRipple: boolean;
+  stylised: boolean;
 }
 
 const TIERS: readonly QualityTier[] = [
@@ -38,6 +40,7 @@ const TIERS: readonly QualityTier[] = [
     maxRipples: 48,
     draw3DGraticule: true,
     doubleRipple: true,
+    stylised: false,
   },
   {
     fps: 30,
@@ -47,15 +50,17 @@ const TIERS: readonly QualityTier[] = [
     maxRipples: 36,
     draw3DGraticule: true,
     doubleRipple: true,
+    stylised: false,
   },
   {
     fps: 24,
-    maxPixels: 1280 * 720,
-    maxDpr: 1,
-    maxArcs: 22,
-    maxRipples: 26,
+    maxPixels: 3840 * 2160,
+    maxDpr: 2,
+    maxArcs: 26,
+    maxRipples: 30,
     draw3DGraticule: false,
     doubleRipple: false,
+    stylised: true,
   },
 ];
 
@@ -70,6 +75,14 @@ interface WorldFeature {
   id?: string | number;
   properties?: { name?: string };
   geometry: GeoPermissibleObjects;
+}
+
+function normCountryId(id: string | number | undefined): string {
+  if (id === undefined || id === null) {
+    return '';
+  }
+  const s = String(id).trim();
+  return /^\d+$/.test(s) ? s.padStart(3, '0') : s;
 }
 
 function detectLowHardware(): boolean {
@@ -153,11 +166,23 @@ export class MapRenderer {
   private spriteL7: HTMLCanvasElement;
   private spriteScale = 0;
 
+  private rawFeatures: WorldFeature[];
   private land2DCollection: GeoPermissibleObjects;
   private land3DCollection: GeoPermissibleObjects;
   private innerBorders3D: GeoPermissibleObjects;
   private graticule = geoGraticule().step([20, 20])();
   private featureById = new Map<string, GeoPermissibleObjects>();
+
+  // Lazily populated only when entering stylised dot-matrix mode (Tier 2).
+  private dotMatrix: DotMatrixData | null = null;
+  private dot2DX = new Float32Array(0);
+  private dot2DY = new Float32Array(0);
+  private bucket0X = new Float32Array(0);
+  private bucket0Y = new Float32Array(0);
+  private bucket1X = new Float32Array(0);
+  private bucket1Y = new Float32Array(0);
+  private bucket2X = new Float32Array(0);
+  private bucket2Y = new Float32Array(0);
 
   private proj2D: GeoProjection = geoNaturalEarth1();
   private proj3D: GeoProjection = geoOrthographic().clipAngle(90).precision(2);
@@ -251,16 +276,9 @@ export class MapRenderer {
       type: 'FeatureCollection';
       features: WorldFeature[];
     };
+    this.rawFeatures = rawCountries.features;
 
-    const normId = (id: string | number | undefined): string => {
-      if (id === undefined || id === null) {
-        return '';
-      }
-      const s = String(id).trim();
-      return /^\d+$/.test(s) ? s.padStart(3, '0') : s;
-    };
-
-    const features2D = rawCountries.features.filter((f) => normId(f.id) !== '010');
+    const features2D = rawCountries.features.filter((f) => normCountryId(f.id) !== '010');
     this.land2DCollection = {
       type: 'FeatureCollection',
       features: features2D,
@@ -273,7 +291,7 @@ export class MapRenderer {
     ) as unknown as GeoPermissibleObjects;
 
     for (const f of rawCountries.features) {
-      const id = normId(f.id);
+      const id = normCountryId(f.id);
       if (id !== '') {
         this.featureById.set(id, f as unknown as GeoPermissibleObjects);
       }
@@ -392,8 +410,44 @@ export class MapRenderer {
     this.slowFrames = 0;
     this.warmupFrames = 15;
 
-    if (nextTier.maxPixels !== prevTier.maxPixels || nextTier.maxDpr !== prevTier.maxDpr) {
+    if (
+      nextTier.maxPixels !== prevTier.maxPixels ||
+      nextTier.maxDpr !== prevTier.maxDpr ||
+      nextTier.stylised !== prevTier.stylised
+    ) {
       this.resize();
+    }
+  }
+
+  private ensureDotMatrix(): DotMatrixData {
+    if (this.dotMatrix) {
+      return this.dotMatrix;
+    }
+    const dm = buildDotMatrix(this.rawFeatures, normCountryId);
+    this.dotMatrix = dm;
+    this.dot2DX = new Float32Array(dm.count2D);
+    this.dot2DY = new Float32Array(dm.count2D);
+    this.bucket0X = new Float32Array(dm.count);
+    this.bucket0Y = new Float32Array(dm.count);
+    this.bucket1X = new Float32Array(dm.count);
+    this.bucket1Y = new Float32Array(dm.count);
+    this.bucket2X = new Float32Array(dm.count);
+    this.bucket2Y = new Float32Array(dm.count);
+    return dm;
+  }
+
+  private updateDotMatrix2D(): void {
+    const dm = this.ensureDotMatrix();
+    const ll = dm.lonLat;
+    for (let i = 0; i < dm.count2D; i++) {
+      const projected = this.proj2D([ll[i * 2], ll[i * 2 + 1]]);
+      if (!projected) {
+        this.dot2DX[i] = NaN;
+        this.dot2DY[i] = NaN;
+      } else {
+        this.dot2DX[i] = projected[0];
+        this.dot2DY[i] = projected[1];
+      }
     }
   }
 
@@ -414,8 +468,6 @@ export class MapRenderer {
     const pixelH = Math.max(1, Math.round(this.height * this.renderScale));
     this.canvas.width = pixelW;
     this.canvas.height = pixelH;
-    this.backdropCanvas.width = pixelW;
-    this.backdropCanvas.height = pixelH;
 
     if (Math.abs(this.spriteScale - this.renderScale) > 0.01) {
       this.spriteScale = this.renderScale;
@@ -450,6 +502,17 @@ export class MapRenderer {
     this.backdropDirty = true;
     this.warmupFrames = 10;
     this.slowFrames = 0;
+
+    if (tier.stylised) {
+      // Release the offscreen 4K backdrop bitmap when running in dot-matrix mode.
+      this.backdropCanvas.width = 1;
+      this.backdropCanvas.height = 1;
+      this.backdropMode = null;
+      this.updateDotMatrix2D();
+    } else {
+      this.backdropCanvas.width = pixelW;
+      this.backdropCanvas.height = pixelH;
+    }
   }
 
   private ensureBackdrop(mode: MapMode): void {
@@ -528,24 +591,236 @@ export class MapRenderer {
 
   private draw(now: number, tier: QualityTier): void {
     const mode = this.controls.mode;
-    this.ensureBackdrop(mode);
-
     const ctx = this.ctx;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(this.backdropCanvas, 0, 0);
-    ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
 
-    if (mode === '2d') {
-      this.draw2DFlashes(ctx, now);
+    if (tier.stylised) {
+      ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#03080f';
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      if (mode === '2d') {
+        this.draw2DDotMatrix(ctx, now);
+      } else {
+        this.draw3DDotMatrix(ctx, now);
+      }
     } else {
-      this.draw3DGlobe(ctx, now, tier.draw3DGraticule);
+      this.ensureBackdrop(mode);
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(this.backdropCanvas, 0, 0);
+      ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
+
+      if (mode === '2d') {
+        this.draw2DFlashes(ctx, now);
+      } else {
+        this.draw3DGlobe(ctx, now, tier.draw3DGraticule);
+      }
     }
 
     this.drawRipples(ctx, now, mode, tier.doubleRipple);
     this.drawArcs(ctx, now, mode);
     this.drawLabels(ctx, now, mode);
     ctx.globalAlpha = 1;
+  }
+
+  private draw2DDotMatrix(ctx: CanvasRenderingContext2D, now: number): void {
+    const dm = this.ensureDotMatrix();
+
+    // Minimal tactical grid
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.045)';
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    for (let r = 1; r <= 4; r++) {
+      const y = Math.round((this.height * r) / 5) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(this.width, y);
+    }
+    for (let c = 1; c <= 6; c++) {
+      const x = Math.round((this.width * c) / 7) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, this.height);
+    }
+    ctx.stroke();
+
+    const dotSize = Math.max(2, Math.round(this.width * 0.0024));
+    const half = dotSize * 0.5;
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.36)';
+    for (let i = 0; i < dm.count2D; i++) {
+      const x = this.dot2DX[i];
+      if (Number.isNaN(x)) {
+        continue;
+      }
+      ctx.fillRect(Math.round(x - half), Math.round(this.dot2DY[i] - half), dotSize, dotSize);
+    }
+
+    if (this.scene.flashes.size > 0) {
+      const flashSize = dotSize + 2;
+      const flashHalf = flashSize * 0.5;
+      for (const [id, flash] of this.scene.flashes.entries()) {
+        if (id === '010') {
+          continue;
+        }
+        const indices = dm.dotsByCountry.get(id);
+        if (!indices) {
+          continue;
+        }
+        const p = (now - flash.createdAt) / flash.durationMs;
+        if (p < 0 || p > 1) {
+          continue;
+        }
+        const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+        ctx.fillStyle = flash.color;
+        ctx.globalAlpha = 0.9 * intensity;
+        for (let j = 0; j < indices.length; j++) {
+          const idx = indices[j];
+          if (idx >= dm.count2D) {
+            continue;
+          }
+          const x = this.dot2DX[idx];
+          if (Number.isNaN(x)) {
+            continue;
+          }
+          ctx.fillRect(
+            Math.round(x - flashHalf),
+            Math.round(this.dot2DY[idx] - flashHalf),
+            flashSize,
+            flashSize,
+          );
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  private draw3DDotMatrix(ctx: CanvasRenderingContext2D, now: number): void {
+    const dm = this.ensureDotMatrix();
+    this.updateRotationMatrix(this.controls.rotation);
+
+    const cx = this.globeCx;
+    const cy = this.globeCy;
+    const r = this.globeR;
+
+    // Subtle outer orbital ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 1.035, 0, TWO_PI);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.1)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    // Dark tactical sphere disc
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TWO_PI);
+    ctx.fillStyle = '#050e19';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.34)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const m00 = this.m00;
+    const m01 = this.m01;
+    const m02 = this.m02;
+    const m10 = this.m10;
+    const m11 = this.m11;
+    const m12 = this.m12;
+    const m20 = this.m20;
+    const m21 = this.m21;
+    const m22 = this.m22;
+
+    const u = dm.unit3D;
+    let c0 = 0;
+    let c1 = 0;
+    let c2 = 0;
+
+    for (let i = 0; i < dm.count; i++) {
+      const i3 = i * 3;
+      const ux = u[i3];
+      const uy = u[i3 + 1];
+      const uz = u[i3 + 2];
+
+      const rz = m20 * ux + m21 * uy + m22 * uz;
+      if (rz < -0.04) {
+        continue;
+      }
+
+      const sx = cx + r * (m00 * ux + m01 * uy + m02 * uz);
+      const sy = cy - r * (m10 * ux + m11 * uy + m12 * uz);
+
+      if (rz < 0.35) {
+        this.bucket0X[c0] = sx;
+        this.bucket0Y[c0] = sy;
+        c0++;
+      } else if (rz < 0.72) {
+        this.bucket1X[c1] = sx;
+        this.bucket1Y[c1] = sy;
+        c1++;
+      } else {
+        this.bucket2X[c2] = sx;
+        this.bucket2Y[c2] = sy;
+        c2++;
+      }
+    }
+
+    const baseDot = Math.max(2, Math.round(r * 0.0095));
+
+    if (c0 > 0) {
+      const s = Math.max(2, Math.round(baseDot * 0.75));
+      const h = s * 0.5;
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.18)';
+      for (let i = 0; i < c0; i++) {
+        ctx.fillRect(Math.round(this.bucket0X[i] - h), Math.round(this.bucket0Y[i] - h), s, s);
+      }
+    }
+    if (c1 > 0) {
+      const s = Math.max(2, Math.round(baseDot * 0.9));
+      const h = s * 0.5;
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.42)';
+      for (let i = 0; i < c1; i++) {
+        ctx.fillRect(Math.round(this.bucket1X[i] - h), Math.round(this.bucket1Y[i] - h), s, s);
+      }
+    }
+    if (c2 > 0) {
+      const s = baseDot;
+      const h = s * 0.5;
+      ctx.fillStyle = 'rgba(56, 224, 248, 0.72)';
+      for (let i = 0; i < c2; i++) {
+        ctx.fillRect(Math.round(this.bucket2X[i] - h), Math.round(this.bucket2Y[i] - h), s, s);
+      }
+    }
+
+    if (this.scene.flashes.size > 0) {
+      const flashSize = baseDot + 2;
+      const flashHalf = flashSize * 0.5;
+      for (const [id, flash] of this.scene.flashes.entries()) {
+        const indices = dm.dotsByCountry.get(id);
+        if (!indices) {
+          continue;
+        }
+        const p = (now - flash.createdAt) / flash.durationMs;
+        if (p < 0 || p > 1) {
+          continue;
+        }
+        const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+        ctx.fillStyle = flash.color;
+        ctx.globalAlpha = 0.95 * intensity;
+
+        for (let j = 0; j < indices.length; j++) {
+          const i3 = indices[j] * 3;
+          const ux = u[i3];
+          const uy = u[i3 + 1];
+          const uz = u[i3 + 2];
+          const rz = m20 * ux + m21 * uy + m22 * uz;
+          if (rz < -0.02) {
+            continue;
+          }
+          const sx = cx + r * (m00 * ux + m01 * uy + m02 * uz);
+          const sy = cy - r * (m10 * ux + m11 * uy + m12 * uz);
+          ctx.fillRect(Math.round(sx - flashHalf), Math.round(sy - flashHalf), flashSize, flashSize);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
   }
 
   private draw2DFlashes(ctx: CanvasRenderingContext2D, now: number): void {
