@@ -192,12 +192,6 @@ export class MapRenderer {
 
   // Lazily populated only when entering 3D dot-matrix mode (Tier 2).
   private dotMatrix: DotMatrixData | null = null;
-  private bucket0X = new Float32Array(0);
-  private bucket0Y = new Float32Array(0);
-  private bucket1X = new Float32Array(0);
-  private bucket1Y = new Float32Array(0);
-  private bucket2X = new Float32Array(0);
-  private bucket2Y = new Float32Array(0);
 
   private proj2D: GeoProjection = geoNaturalEarth1();
   private proj3D: GeoProjection = geoOrthographic().clipAngle(90).precision(2);
@@ -471,12 +465,6 @@ export class MapRenderer {
     }
     const dm = buildDotMatrix(this.rawFeatures, normCountryId);
     this.dotMatrix = dm;
-    this.bucket0X = new Float32Array(dm.count);
-    this.bucket0Y = new Float32Array(dm.count);
-    this.bucket1X = new Float32Array(dm.count);
-    this.bucket1Y = new Float32Array(dm.count);
-    this.bucket2X = new Float32Array(dm.count);
-    this.bucket2Y = new Float32Array(dm.count);
     return dm;
   }
 
@@ -848,9 +836,9 @@ export class MapRenderer {
     const m22 = this.m22;
 
     const u = dm.unit3D;
-    let c0 = 0;
-    let c1 = 0;
-    let c2 = 0;
+    const baseDot = Math.max(2, Math.round(r * 0.0095));
+    const half = baseDot * 0.5;
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.48)';
 
     for (let i = 0; i < dm.count; i++) {
       const i3 = i * 3;
@@ -859,53 +847,13 @@ export class MapRenderer {
       const uz = u[i3 + 2];
 
       const rz = m20 * ux + m21 * uy + m22 * uz;
-      if (rz < -0.04) {
+      if (rz < -0.02) {
         continue;
       }
 
       const sx = cx + r * (m00 * ux + m01 * uy + m02 * uz);
       const sy = cy - r * (m10 * ux + m11 * uy + m12 * uz);
-
-      if (rz < 0.35) {
-        this.bucket0X[c0] = sx;
-        this.bucket0Y[c0] = sy;
-        c0++;
-      } else if (rz < 0.72) {
-        this.bucket1X[c1] = sx;
-        this.bucket1Y[c1] = sy;
-        c1++;
-      } else {
-        this.bucket2X[c2] = sx;
-        this.bucket2Y[c2] = sy;
-        c2++;
-      }
-    }
-
-    const baseDot = Math.max(2, Math.round(r * 0.0095));
-
-    if (c0 > 0) {
-      const s = Math.max(2, Math.round(baseDot * 0.75));
-      const h = s * 0.5;
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.18)';
-      for (let i = 0; i < c0; i++) {
-        ctx.fillRect(Math.round(this.bucket0X[i] - h), Math.round(this.bucket0Y[i] - h), s, s);
-      }
-    }
-    if (c1 > 0) {
-      const s = Math.max(2, Math.round(baseDot * 0.9));
-      const h = s * 0.5;
-      ctx.fillStyle = 'rgba(34, 211, 238, 0.42)';
-      for (let i = 0; i < c1; i++) {
-        ctx.fillRect(Math.round(this.bucket1X[i] - h), Math.round(this.bucket1Y[i] - h), s, s);
-      }
-    }
-    if (c2 > 0) {
-      const s = baseDot;
-      const h = s * 0.5;
-      ctx.fillStyle = 'rgba(56, 224, 248, 0.72)';
-      for (let i = 0; i < c2; i++) {
-        ctx.fillRect(Math.round(this.bucket2X[i] - h), Math.round(this.bucket2Y[i] - h), s, s);
-      }
+      ctx.fillRect(Math.round(sx - half), Math.round(sy - half), baseDot, baseDot);
     }
 
     if (this.scene.flashes.size > 0) {
