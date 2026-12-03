@@ -7,17 +7,25 @@ import {
   type GeoPermissibleObjects,
   type GeoProjection,
 } from 'd3-geo';
-import { feature, mesh } from 'topojson-client';
+import { feature, merge, mesh } from 'topojson-client';
 import worldAtlas from 'visionscarto-world-atlas/world/110m.json';
 import { ARC_STEPS, COLOR_L7, ThreatScene, type ArcItem } from './arcs';
 import type { MapControls, MapMode } from './controls';
-import { buildDotMatrix, type DotMatrixData } from './dotmatrix';
+import {
+  buildDotMatrix,
+  buildScreenDotGrid2D,
+  type DotMatrixData,
+  type ScreenDotGrid2D,
+} from './dotmatrix';
 
 export type PerfMode = 'auto' | 'high' | 'low';
+export type MapStyle = 'auto' | 'vector' | 'hybrid' | 'wireframe' | 'scanline' | 'dots' | 'minimal';
+type ResolvedMapStyle = Exclude<MapStyle, 'auto'>;
 
 export interface RendererOptions {
   perfMode?: PerfMode;
   maxFps?: number;
+  style?: MapStyle;
 }
 
 interface QualityTier {
@@ -151,6 +159,7 @@ export class MapRenderer {
   private controls: MapControls;
   private perfMode: PerfMode;
   private maxFps?: number;
+  private requestedStyle: MapStyle;
 
   private width = 0;
   private height = 0;
@@ -168,15 +177,19 @@ export class MapRenderer {
 
   private rawFeatures: WorldFeature[];
   private land2DCollection: GeoPermissibleObjects;
+  private land2DMerged: GeoPermissibleObjects;
+  private innerBorders2D: GeoPermissibleObjects;
   private land3DCollection: GeoPermissibleObjects;
   private innerBorders3D: GeoPermissibleObjects;
   private graticule = geoGraticule().step([20, 20])();
   private featureById = new Map<string, GeoPermissibleObjects>();
 
-  // Lazily populated only when entering stylised dot-matrix mode (Tier 2).
+  // Lazily populated geometry caches for stylised full-4K modes.
+  private land2DCoastPath: Path2D | null = null;
+  private innerBorders2DPath: Path2D | null = null;
+  private scanlines2D: Float32Array = new Float32Array(0);
+  private screenDots2D: ScreenDotGrid2D | null = null;
   private dotMatrix: DotMatrixData | null = null;
-  private dot2DX = new Float32Array(0);
-  private dot2DY = new Float32Array(0);
   private bucket0X = new Float32Array(0);
   private bucket0Y = new Float32Array(0);
   private bucket1X = new Float32Array(0);
@@ -240,6 +253,7 @@ export class MapRenderer {
     this.lastMode = controls.mode;
     this.perfMode = options.perfMode ?? 'auto';
     this.maxFps = options.maxFps;
+    this.requestedStyle = options.style ?? 'auto';
 
     if (this.perfMode === 'high') {
       this.tierIndex = 0;
@@ -267,7 +281,8 @@ export class MapRenderer {
       worldAtlas as unknown as {
         objects: {
           land: Parameters<typeof feature>[1];
-          countries: Parameters<typeof feature>[1] & Parameters<typeof mesh>[1];
+          countries: Parameters<typeof feature>[1] &
+            Parameters<typeof mesh>[1] & { geometries: Array<{ id?: string | number }> };
         };
       }
     ).objects;
@@ -279,10 +294,20 @@ export class MapRenderer {
     this.rawFeatures = rawCountries.features;
 
     const features2D = rawCountries.features.filter((f) => normCountryId(f.id) !== '010');
+    const geoms2D = objects.countries.geometries.filter((g) => normCountryId(g.id) !== '010');
     this.land2DCollection = {
       type: 'FeatureCollection',
       features: features2D,
     } as unknown as GeoPermissibleObjects;
+    this.land2DMerged = merge(
+      topology as unknown as Parameters<typeof merge>[0],
+      geoms2D as unknown as Parameters<typeof merge>[1],
+    ) as unknown as GeoPermissibleObjects;
+    this.innerBorders2D = mesh(
+      topology,
+      { type: 'GeometryCollection', geometries: geoms2D } as unknown as Parameters<typeof mesh>[1],
+      (a, b) => a !== b,
+    ) as unknown as GeoPermissibleObjects;
     this.land3DCollection = feature(topology, objects.land) as unknown as GeoPermissibleObjects;
     this.innerBorders3D = mesh(
       topology,
@@ -413,10 +438,21 @@ export class MapRenderer {
     if (
       nextTier.maxPixels !== prevTier.maxPixels ||
       nextTier.maxDpr !== prevTier.maxDpr ||
-      nextTier.stylised !== prevTier.stylised
+      this.getActiveStyle(nextTier) !== this.getActiveStyle(prevTier)
     ) {
       this.resize();
     }
+  }
+
+  private getActiveStyle(tier: QualityTier): ResolvedMapStyle {
+    if (this.requestedStyle !== 'auto') {
+      return this.requestedStyle;
+    }
+    return tier.stylised ? 'hybrid' : 'vector';
+  }
+
+  private usesBackdrop(style: ResolvedMapStyle): boolean {
+    return style === 'vector';
   }
 
   private ensureDotMatrix(): DotMatrixData {
@@ -425,8 +461,6 @@ export class MapRenderer {
     }
     const dm = buildDotMatrix(this.rawFeatures, normCountryId);
     this.dotMatrix = dm;
-    this.dot2DX = new Float32Array(dm.count2D);
-    this.dot2DY = new Float32Array(dm.count2D);
     this.bucket0X = new Float32Array(dm.count);
     this.bucket0Y = new Float32Array(dm.count);
     this.bucket1X = new Float32Array(dm.count);
@@ -436,19 +470,59 @@ export class MapRenderer {
     return dm;
   }
 
-  private updateDotMatrix2D(): void {
-    const dm = this.ensureDotMatrix();
-    const ll = dm.lonLat;
-    for (let i = 0; i < dm.count2D; i++) {
-      const projected = this.proj2D([ll[i * 2], ll[i * 2 + 1]]);
-      if (!projected) {
-        this.dot2DX[i] = NaN;
-        this.dot2DY[i] = NaN;
-      } else {
-        this.dot2DX[i] = projected[0];
-        this.dot2DY[i] = projected[1];
+  private buildPath2D(obj: GeoPermissibleObjects): Path2D {
+    const p = new Path2D();
+    geoPath(this.proj2D, p as unknown as GeoContext)(obj);
+    return p;
+  }
+
+  private buildScanlines2D(coastPath: Path2D): Float32Array {
+    const maskW = 480;
+    const maskH = 110;
+    const temp = document.createElement('canvas');
+    temp.width = maskW;
+    temp.height = maskH;
+    const tctx = temp.getContext('2d');
+    if (!tctx) {
+      return new Float32Array(0);
+    }
+
+    tctx.setTransform(maskW / this.width, 0, 0, maskH / this.height, 0, 0);
+    tctx.fillStyle = '#ffffff';
+    tctx.fill(coastPath);
+
+    const data = tctx.getImageData(0, 0, maskW, maskH).data;
+    const invSx = this.width / maskW;
+    const invSy = this.height / maskH;
+    const spans: number[] = [];
+
+    for (let row = 0; row < maskH; row++) {
+      const rowOffset = row * maskW * 4;
+      const y = row * invSy;
+      let runStart = -1;
+      for (let col = 0; col < maskW; col++) {
+        const opaque = data[rowOffset + col * 4 + 3] > 64;
+        if (opaque && runStart === -1) {
+          runStart = col;
+        } else if (!opaque && runStart !== -1) {
+          const w = (col - runStart) * invSx;
+          if (w >= 1.5) {
+            spans.push(runStart * invSx, y, w);
+          }
+          runStart = -1;
+        }
+      }
+      if (runStart !== -1) {
+        const w = (maskW - runStart) * invSx;
+        if (w >= 1.5) {
+          spans.push(runStart * invSx, y, w);
+        }
       }
     }
+
+    temp.width = 0;
+    temp.height = 0;
+    return new Float32Array(spans);
   }
 
   private resize(): void {
@@ -457,10 +531,15 @@ export class MapRenderer {
     this.height = Math.max(1, rect.height);
 
     const tier = TIERS[this.tierIndex];
-    let scale = Math.min(tier.maxDpr, window.devicePixelRatio || 1);
+    const activeStyle = this.getActiveStyle(tier);
+    const useBackdrop = this.usesBackdrop(activeStyle);
+    const maxPixels = useBackdrop ? tier.maxPixels : 3840 * 2160;
+    const maxDpr = useBackdrop ? tier.maxDpr : 2;
+
+    let scale = Math.min(maxDpr, window.devicePixelRatio || 1);
     const totalPixels = this.width * scale * (this.height * scale);
-    if (totalPixels > tier.maxPixels) {
-      scale = Math.sqrt(tier.maxPixels / (this.width * this.height));
+    if (totalPixels > maxPixels) {
+      scale = Math.sqrt(maxPixels / (this.width * this.height));
     }
     this.renderScale = Math.max(0.5, scale);
 
@@ -503,15 +582,44 @@ export class MapRenderer {
     this.warmupFrames = 10;
     this.slowFrames = 0;
 
-    if (tier.stylised) {
-      // Release the offscreen 4K backdrop bitmap when running in dot-matrix mode.
+    if (useBackdrop) {
+      this.backdropCanvas.width = pixelW;
+      this.backdropCanvas.height = pixelH;
+    } else {
+      // Release the offscreen 4K backdrop bitmap in stylised modes.
       this.backdropCanvas.width = 1;
       this.backdropCanvas.height = 1;
       this.backdropMode = null;
-      this.updateDotMatrix2D();
-    } else {
-      this.backdropCanvas.width = pixelW;
-      this.backdropCanvas.height = pixelH;
+    }
+
+    const needsCoastPath =
+      activeStyle === 'hybrid' ||
+      activeStyle === 'wireframe' ||
+      activeStyle === 'scanline' ||
+      activeStyle === 'minimal';
+    this.land2DCoastPath = needsCoastPath ? this.buildPath2D(this.land2DMerged) : null;
+
+    const needsInnerPath = activeStyle === 'hybrid' || activeStyle === 'wireframe';
+    this.innerBorders2DPath = needsInnerPath ? this.buildPath2D(this.innerBorders2D) : null;
+
+    this.scanlines2D =
+      activeStyle === 'scanline' && this.land2DCoastPath
+        ? this.buildScanlines2D(this.land2DCoastPath)
+        : new Float32Array(0);
+
+    this.screenDots2D =
+      activeStyle === 'dots'
+        ? buildScreenDotGrid2D(
+            this.rawFeatures,
+            normCountryId,
+            this.proj2D,
+            this.width,
+            this.height,
+          )
+        : null;
+
+    if (activeStyle === 'hybrid' || activeStyle === 'dots' || activeStyle === 'scanline') {
+      this.ensureDotMatrix();
     }
   }
 
@@ -591,20 +699,10 @@ export class MapRenderer {
 
   private draw(now: number, tier: QualityTier): void {
     const mode = this.controls.mode;
+    const style = this.getActiveStyle(tier);
     const ctx = this.ctx;
 
-    if (tier.stylised) {
-      ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#03080f';
-      ctx.fillRect(0, 0, this.width, this.height);
-
-      if (mode === '2d') {
-        this.draw2DDotMatrix(ctx, now);
-      } else {
-        this.draw3DDotMatrix(ctx, now);
-      }
-    } else {
+    if (style === 'vector') {
       this.ensureBackdrop(mode);
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -617,6 +715,17 @@ export class MapRenderer {
       } else {
         this.draw3DGlobe(ctx, now, tier.draw3DGraticule);
       }
+    } else {
+      ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = style === 'wireframe' ? '#02070d' : style === 'minimal' ? '#02060c' : '#03080f';
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      if (mode === '2d') {
+        this.draw2DStylised(ctx, now, style);
+      } else {
+        this.draw3DStylised(ctx, now, style);
+      }
     }
 
     this.drawRipples(ctx, now, mode, tier.doubleRipple);
@@ -625,11 +734,8 @@ export class MapRenderer {
     ctx.globalAlpha = 1;
   }
 
-  private draw2DDotMatrix(ctx: CanvasRenderingContext2D, now: number): void {
-    const dm = this.ensureDotMatrix();
-
-    // Minimal tactical grid
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.045)';
+  private drawTacticalGrid(ctx: CanvasRenderingContext2D, alpha = 0.045): void {
+    ctx.strokeStyle = `rgba(34, 211, 238, ${alpha})`;
     ctx.lineWidth = 0.75;
     ctx.beginPath();
     for (let r = 1; r <= 4; r++) {
@@ -643,16 +749,163 @@ export class MapRenderer {
       ctx.lineTo(x, this.height);
     }
     ctx.stroke();
+  }
 
-    const dotSize = Math.max(2, Math.round(this.width * 0.0024));
-    const half = dotSize * 0.5;
-    ctx.fillStyle = 'rgba(34, 211, 238, 0.36)';
-    for (let i = 0; i < dm.count2D; i++) {
-      const x = this.dot2DX[i];
-      if (Number.isNaN(x)) {
-        continue;
+  private draw2DStylised(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    style: Exclude<ResolvedMapStyle, 'vector'>,
+  ): void {
+    if (style === 'hybrid') {
+      this.drawTacticalGrid(ctx);
+      if (this.land2DCoastPath) {
+        ctx.fillStyle = '#091726';
+        ctx.fill(this.land2DCoastPath);
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke(this.land2DCoastPath);
       }
-      ctx.fillRect(Math.round(x - half), Math.round(this.dot2DY[i] - half), dotSize, dotSize);
+      if (this.innerBorders2DPath) {
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.14)';
+        ctx.lineWidth = 0.6;
+        ctx.stroke(this.innerBorders2DPath);
+      }
+      this.draw2DFlashes(ctx, now);
+      return;
+    }
+
+    if (style === 'wireframe') {
+      this.drawTacticalGrid(ctx, 0.05);
+      if (this.land2DCoastPath) {
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.58)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke(this.land2DCoastPath);
+      }
+      if (this.innerBorders2DPath) {
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+        ctx.lineWidth = 0.6;
+        ctx.stroke(this.innerBorders2DPath);
+      }
+      this.draw2DFlashes(ctx, now);
+      return;
+    }
+
+    if (style === 'scanline') {
+      const spans = this.scanlines2D;
+      const rowH = Math.max(2, Math.round((this.height / 110) * 0.46));
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.36)';
+      for (let i = 0; i < spans.length; i += 3) {
+        ctx.fillRect(Math.round(spans[i]), Math.round(spans[i + 1]), Math.round(spans[i + 2]), rowH);
+      }
+      if (this.land2DCoastPath) {
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.2)';
+        ctx.lineWidth = 0.7;
+        ctx.stroke(this.land2DCoastPath);
+      }
+      this.draw2DFlashes(ctx, now);
+      return;
+    }
+
+    if (style === 'minimal') {
+      if (this.land2DCoastPath) {
+        ctx.fillStyle = '#091522';
+        ctx.fill(this.land2DCoastPath);
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.32)';
+        ctx.lineWidth = 0.9;
+        ctx.stroke(this.land2DCoastPath);
+      }
+      this.draw2DFlashes(ctx, now);
+      return;
+    }
+
+    // 'dots' — screen-space hexagonal honeycomb grid
+    this.draw2DDots(ctx, now);
+  }
+
+  private draw3DStylised(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    style: Exclude<ResolvedMapStyle, 'vector'>,
+  ): void {
+    if (style === 'hybrid' || style === 'dots') {
+      this.draw3DDotMatrix(ctx, now, false);
+      return;
+    }
+    if (style === 'scanline') {
+      this.draw3DDotMatrix(ctx, now, true);
+      return;
+    }
+
+    this.updateRotationMatrix(this.controls.rotation);
+    this.proj3D.rotate(this.controls.rotation);
+
+    const cx = this.globeCx;
+    const cy = this.globeCy;
+    const r = this.globeR;
+
+    if (style === 'wireframe') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.035, 0, TWO_PI);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.1)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TWO_PI);
+      ctx.fillStyle = '#030a14';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.34)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      ctx.beginPath();
+      this.path3D(this.land3DCollection);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.52)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.beginPath();
+      this.path3D(this.innerBorders3D);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+
+      this.draw3DVectorFlashes(ctx, now);
+      return;
+    }
+
+    // 'minimal' 3D
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TWO_PI);
+    ctx.fillStyle = '#040b14';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.32)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    this.path3D(this.land3DCollection);
+    ctx.fillStyle = '#0a1828';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.32)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    this.draw3DVectorFlashes(ctx, now);
+  }
+
+  private draw2DDots(ctx: CanvasRenderingContext2D, now: number): void {
+    this.drawTacticalGrid(ctx);
+    const grid = this.screenDots2D;
+    if (!grid) {
+      return;
+    }
+
+    const dotSize = grid.dotSize;
+    const half = dotSize * 0.5;
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.40)';
+    for (let i = 0; i < grid.count; i++) {
+      ctx.fillRect(Math.round(grid.x[i] - half), Math.round(grid.y[i] - half), dotSize, dotSize);
     }
 
     if (this.scene.flashes.size > 0) {
@@ -662,7 +915,7 @@ export class MapRenderer {
         if (id === '010') {
           continue;
         }
-        const indices = dm.dotsByCountry.get(id);
+        const indices = grid.dotsByCountry.get(id);
         if (!indices) {
           continue;
         }
@@ -675,16 +928,9 @@ export class MapRenderer {
         ctx.globalAlpha = 0.9 * intensity;
         for (let j = 0; j < indices.length; j++) {
           const idx = indices[j];
-          if (idx >= dm.count2D) {
-            continue;
-          }
-          const x = this.dot2DX[idx];
-          if (Number.isNaN(x)) {
-            continue;
-          }
           ctx.fillRect(
-            Math.round(x - flashHalf),
-            Math.round(this.dot2DY[idx] - flashHalf),
+            Math.round(grid.x[idx] - flashHalf),
+            Math.round(grid.y[idx] - flashHalf),
             flashSize,
             flashSize,
           );
@@ -694,7 +940,11 @@ export class MapRenderer {
     }
   }
 
-  private draw3DDotMatrix(ctx: CanvasRenderingContext2D, now: number): void {
+  private draw3DDotMatrix(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    radarBanded: boolean,
+  ): void {
     const dm = this.ensureDotMatrix();
     this.updateRotationMatrix(this.controls.rotation);
 
@@ -702,12 +952,20 @@ export class MapRenderer {
     const cy = this.globeCy;
     const r = this.globeR;
 
-    // Subtle outer orbital ring
+    // Outer orbital ring(s)
     ctx.beginPath();
     ctx.arc(cx, cy, r * 1.035, 0, TWO_PI);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.1)';
+    ctx.strokeStyle = radarBanded ? 'rgba(34, 211, 238, 0.14)' : 'rgba(34, 211, 238, 0.1)';
     ctx.lineWidth = 0.8;
     ctx.stroke();
+
+    if (radarBanded) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.07, 0, TWO_PI);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.06)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    }
 
     // Dark tactical sphere disc
     ctx.beginPath();
@@ -729,6 +987,7 @@ export class MapRenderer {
     const m22 = this.m22;
 
     const u = dm.unit3D;
+    const latBand = dm.latBand;
     let c0 = 0;
     let c1 = 0;
     let c2 = 0;
@@ -746,6 +1005,15 @@ export class MapRenderer {
 
       const sx = cx + r * (m00 * ux + m01 * uy + m02 * uz);
       const sy = cy - r * (m10 * ux + m11 * uy + m12 * uz);
+
+      if (radarBanded && latBand[i] === 1) {
+        if (rz >= 0.48) {
+          this.bucket0X[c0] = sx;
+          this.bucket0Y[c0] = sy;
+          c0++;
+        }
+        continue;
+      }
 
       if (rz < 0.35) {
         this.bucket0X[c0] = sx;
@@ -893,29 +1161,34 @@ export class MapRenderer {
     ctx.lineWidth = 0.6;
     ctx.stroke();
 
-    if (this.scene.flashes.size > 0) {
-      ctx.lineWidth = 1.1;
-      for (const [id, flash] of this.scene.flashes.entries()) {
-        const feat = this.featureById.get(id);
-        if (!feat) {
-          continue;
-        }
-        const p = (now - flash.createdAt) / flash.durationMs;
-        if (p < 0 || p > 1) {
-          continue;
-        }
-        const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
-        ctx.beginPath();
-        this.path3D(feat);
-        ctx.fillStyle = flash.color;
-        ctx.globalAlpha = 0.28 * intensity;
-        ctx.fill();
-        ctx.strokeStyle = flash.color;
-        ctx.globalAlpha = 0.75 * intensity;
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
+    this.draw3DVectorFlashes(ctx, now);
+  }
+
+  private draw3DVectorFlashes(ctx: CanvasRenderingContext2D, now: number): void {
+    if (this.scene.flashes.size === 0) {
+      return;
     }
+    ctx.lineWidth = 1.1;
+    for (const [id, flash] of this.scene.flashes.entries()) {
+      const feat = this.featureById.get(id);
+      if (!feat) {
+        continue;
+      }
+      const p = (now - flash.createdAt) / flash.durationMs;
+      if (p < 0 || p > 1) {
+        continue;
+      }
+      const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+      ctx.beginPath();
+      this.path3D(feat);
+      ctx.fillStyle = flash.color;
+      ctx.globalAlpha = 0.28 * intensity;
+      ctx.fill();
+      ctx.strokeStyle = flash.color;
+      ctx.globalAlpha = 0.75 * intensity;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawRipples(

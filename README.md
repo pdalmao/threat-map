@@ -49,7 +49,13 @@ For wallboard monitors or kiosk browsers, you can control the initial view via q
 - `?cycle=0` / `?cycle=30` — Disable periodic 2D ↔ 3D view cycling, or set the interval in seconds (default `30`, minimum `5`; also toggleable via the top-right **AUTO** button).
 - `?ticker=0` — Hide the bottom-left `Source → Destination` ticker.
 - `?key=0` — Hide the bottom-right colour key.
-- `?perf=low` / `?perf=high` — Force the full-resolution stylised tactical dot-matrix map (2D & 3D, 24 FPS, minimal RAM with no offscreen backdrop bitmap—ideal for 4K SOC TVs) or full-detail vector rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
+- `?perf=low` / `?perf=high` — Force low-power full-4K stylised mode (`hybrid` style, 24 FPS, minimal RAM with no offscreen backdrop bitmap) or full-detail vector rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
+- `?style=auto|vector|hybrid|wireframe|scanline|dots|minimal` — Override the map visual style for previewing or permanent wallboard use (`auto` uses `vector` normally and `hybrid` in low-power mode; all stylised modes render at native 4K resolution with no offscreen backdrop bitmap).
+  - `hybrid`: Crisp vector coastlines + faint interior borders in 2D, paired with the holographic dot-matrix 3D globe.
+  - `wireframe`: Glowing cyan tactical coastlines and borders on pure obsidian (2D & 3D, zero landmass fill).
+  - `scanline`: Horizontal radar scanline landmass shading in 2D + latitude-banded dot-matrix 3D globe.
+  - `dots`: Screen-space hexagonal honeycomb dot-matrix in 2D + holographic dot-matrix 3D globe.
+  - `minimal`: Clean dark landmasses and coastline strokes with no interior borders or grid lines.
 - `?fps=30` — Cap the render frame rate (`10`–`60`) to reduce CPU load on low-power SOC TV screens or kiosk displays.
 
 ## Configuration

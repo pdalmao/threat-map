@@ -1,4 +1,4 @@
-import { geoContains, type GeoPermissibleObjects } from 'd3-geo';
+import { geoContains, type GeoPermissibleObjects, type GeoProjection } from 'd3-geo';
 import { lonLatToUnit } from './arcs';
 
 export interface DotMatrixData {
@@ -6,6 +6,15 @@ export interface DotMatrixData {
   count2D: number;
   lonLat: Float32Array;
   unit3D: Float32Array;
+  latBand: Uint8Array;
+  dotsByCountry: Map<string, Int32Array>;
+}
+
+export interface ScreenDotGrid2D {
+  count: number;
+  x: Float32Array;
+  y: Float32Array;
+  dotSize: number;
   dotsByCountry: Map<string, Int32Array>;
 }
 
@@ -56,14 +65,10 @@ function extractPolygons(geom: GeoPermissibleObjects): number[][][][] {
   return [];
 }
 
-/**
- * Sample an equal-area staggered dot grid over world country polygons, packing
- * non-Antarctica dots first ([0 .. count2D - 1]) and indexing dots per country ID.
- */
-export function buildDotMatrix(
+function buildPlanarPolys(
   features: ReadonlyArray<{ id?: string | number; geometry: GeoPermissibleObjects }>,
   normId: (id: string | number | undefined) => string,
-): DotMatrixData {
+): { planarPolys: PlanarPoly[]; antarcticaFeature: GeoPermissibleObjects | null } {
   const planarPolys: PlanarPoly[] = [];
   let antarcticaFeature: GeoPermissibleObjects | null = null;
 
@@ -113,18 +118,71 @@ export function buildDotMatrix(
     }
   }
 
+  return { planarPolys, antarcticaFeature };
+}
+
+function matchPlanarCountry(lon: number, lat: number, planarPolys: PlanarPoly[]): string | null {
+  const lon360 = lon < 0 ? lon + 360 : lon;
+  for (let p = 0; p < planarPolys.length; p++) {
+    const poly = planarPolys[p];
+    if (lat < poly.minY || lat > poly.maxY) {
+      continue;
+    }
+    const tx = poly.wraps ? lon360 : lon;
+    if (tx < poly.minX || tx > poly.maxX) {
+      continue;
+    }
+    if (!pointInRing(tx, lat, poly.rings[0])) {
+      continue;
+    }
+    let inHole = false;
+    for (let h = 1; h < poly.rings.length; h++) {
+      if (pointInRing(tx, lat, poly.rings[h])) {
+        inHole = true;
+        break;
+      }
+    }
+    if (!inHole) {
+      return poly.id;
+    }
+  }
+  return null;
+}
+
+function finalizeCountryBuckets(buckets: Map<string, number[]>): Map<string, Int32Array> {
+  const out = new Map<string, Int32Array>();
+  for (const [id, list] of buckets.entries()) {
+    out.set(id, Int32Array.from(list));
+  }
+  return out;
+}
+
+/**
+ * Sample an equal-area staggered dot grid over world country polygons, packing
+ * non-Antarctica dots first ([0 .. count2D - 1]) and recording latitude bands.
+ */
+export function buildDotMatrix(
+  features: ReadonlyArray<{ id?: string | number; geometry: GeoPermissibleObjects }>,
+  normId: (id: string | number | undefined) => string,
+): DotMatrixData {
+  const { planarPolys, antarcticaFeature } = buildPlanarPolys(features, normId);
+
   const landCoords2D: number[] = [];
   const landIds2D: string[] = [];
+  const landBands2D: number[] = [];
   const antarcticaCoords: number[] = [];
+  const antarcticaBands: number[] = [];
 
   const latStep = 2.2;
   const deg2Rad = Math.PI / 180;
+  let rowIdx = 0;
 
-  for (let lat = -84; lat <= 84; lat += latStep) {
+  for (let lat = -84; lat <= 84; lat += latStep, rowIdx++) {
     const cosLat = Math.cos(lat * deg2Rad);
     const lonCount = Math.max(1, Math.round((360 * cosLat) / latStep));
     const lonStep = 360 / lonCount;
-    const offset = (Math.round((lat + 84) / latStep) % 2) * (lonStep * 0.5);
+    const band = rowIdx & 1;
+    const offset = band * (lonStep * 0.5);
 
     for (let i = 0; i < lonCount; i++) {
       let lon = -180 + offset + (i + 0.5) * lonStep;
@@ -135,35 +193,16 @@ export function buildDotMatrix(
       if (lat < -60 && antarcticaFeature) {
         if (geoContains(antarcticaFeature, [lon, lat])) {
           antarcticaCoords.push(lon, lat);
+          antarcticaBands.push(band);
         }
         continue;
       }
 
-      const lon360 = lon < 0 ? lon + 360 : lon;
-      for (let p = 0; p < planarPolys.length; p++) {
-        const poly = planarPolys[p];
-        if (lat < poly.minY || lat > poly.maxY) {
-          continue;
-        }
-        const tx = poly.wraps ? lon360 : lon;
-        if (tx < poly.minX || tx > poly.maxX) {
-          continue;
-        }
-        if (!pointInRing(tx, lat, poly.rings[0])) {
-          continue;
-        }
-        let inHole = false;
-        for (let h = 1; h < poly.rings.length; h++) {
-          if (pointInRing(tx, lat, poly.rings[h])) {
-            inHole = true;
-            break;
-          }
-        }
-        if (!inHole) {
-          landCoords2D.push(lon, lat);
-          landIds2D.push(poly.id);
-          break;
-        }
+      const matchedId = matchPlanarCountry(lon, lat, planarPolys);
+      if (matchedId !== null) {
+        landCoords2D.push(lon, lat);
+        landIds2D.push(matchedId);
+        landBands2D.push(band);
       }
     }
   }
@@ -174,6 +213,7 @@ export function buildDotMatrix(
 
   const lonLat = new Float32Array(count * 2);
   const unit3D = new Float32Array(count * 3);
+  const latBand = new Uint8Array(count);
   const countryBuckets = new Map<string, number[]>();
 
   for (let i = 0; i < count2D; i++) {
@@ -181,6 +221,7 @@ export function buildDotMatrix(
     const lat = landCoords2D[i * 2 + 1];
     lonLat[i * 2] = lon;
     lonLat[i * 2 + 1] = lat;
+    latBand[i] = landBands2D[i];
 
     const [ux, uy, uz] = lonLatToUnit([lon, lat]);
     unit3D[i * 3] = ux;
@@ -206,6 +247,7 @@ export function buildDotMatrix(
       const lat = antarcticaCoords[j * 2 + 1];
       lonLat[idx * 2] = lon;
       lonLat[idx * 2 + 1] = lat;
+      latBand[idx] = antarcticaBands[j];
 
       const [ux, uy, uz] = lonLatToUnit([lon, lat]);
       unit3D[idx * 3] = ux;
@@ -216,10 +258,94 @@ export function buildDotMatrix(
     countryBuckets.set('010', aqList);
   }
 
-  const dotsByCountry = new Map<string, Int32Array>();
-  for (const [id, list] of countryBuckets.entries()) {
-    dotsByCountry.set(id, Int32Array.from(list));
+  return {
+    count,
+    count2D,
+    lonLat,
+    unit3D,
+    latBand,
+    dotsByCountry: finalizeCountryBuckets(countryBuckets),
+  };
+}
+
+/**
+ * Sample a perfectly aligned screen-space hexagonal honeycomb grid over 2D
+ * landmasses (excluding Antarctica) using inverse projection.
+ */
+export function buildScreenDotGrid2D(
+  features: ReadonlyArray<{ id?: string | number; geometry: GeoPermissibleObjects }>,
+  normId: (id: string | number | undefined) => string,
+  proj2D: GeoProjection,
+  width: number,
+  height: number,
+): ScreenDotGrid2D {
+  const { planarPolys } = buildPlanarPolys(features, normId);
+  const invert = proj2D.invert;
+  if (!invert) {
+    return {
+      count: 0,
+      x: new Float32Array(0),
+      y: new Float32Array(0),
+      dotSize: 2,
+      dotsByCountry: new Map(),
+    };
   }
 
-  return { count, count2D, lonLat, unit3D, dotsByCountry };
+  const cols = 150;
+  const padX = Math.max(16, width * 0.025);
+  const padY = Math.max(18, height * 0.04);
+  const dx = Math.max(2, (width - padX * 2) / cols);
+  const dy = dx * 0.866;
+  const rows = Math.floor((height - padY * 2) / dy);
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const countryBuckets = new Map<string, number[]>();
+
+  for (let r = 0; r <= rows; r++) {
+    const py = padY + r * dy;
+    const xOff = (r & 1) !== 0 ? dx * 0.5 : 0;
+    for (let c = 0; c <= cols; c++) {
+      const px = padX + xOff + c * dx;
+      const inv = invert([px, py]);
+      if (!inv) {
+        continue;
+      }
+      const [lon, lat] = inv;
+      if (lon < -180 || lon > 180 || lat < -90 || lat > 90) {
+        continue;
+      }
+      // Reject points outside the Natural Earth oval where invert wraps.
+      const roundTrip = proj2D(inv);
+      if (!roundTrip || Math.abs(roundTrip[0] - px) > 1 || Math.abs(roundTrip[1] - py) > 1) {
+        continue;
+      }
+
+      const matchedId = matchPlanarCountry(lon, lat, planarPolys);
+      if (matchedId === null) {
+        continue;
+      }
+
+      const idx = xs.length;
+      xs.push(px);
+      ys.push(py);
+
+      if (matchedId !== '') {
+        let list = countryBuckets.get(matchedId);
+        if (!list) {
+          list = [];
+          countryBuckets.set(matchedId, list);
+        }
+        list.push(idx);
+      }
+    }
+  }
+
+  return {
+    count: xs.length,
+    x: Float32Array.from(xs),
+    y: Float32Array.from(ys),
+    dotSize: Math.max(2, Math.round(dx * 0.42)),
+    dotsByCountry: finalizeCountryBuckets(countryBuckets),
+  };
 }

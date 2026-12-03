@@ -2,7 +2,7 @@ import './styles.css';
 import { getCountryMeta } from './data/countries';
 import { ThreatScene, type AttackKind } from './map/arcs';
 import { MapControls, type MapMode } from './map/controls';
-import { MapRenderer, type PerfMode } from './map/renderer';
+import { MapRenderer, type MapStyle, type PerfMode } from './map/renderer';
 import { HudController } from './ui/hud';
 
 const AUTO_CYCLE_KEY = 'threat-map:auto-cycle';
@@ -38,6 +38,16 @@ function saveAutoCycle(enabled: boolean): void {
   }
 }
 
+const VALID_STYLES: readonly MapStyle[] = [
+  'auto',
+  'vector',
+  'hybrid',
+  'wireframe',
+  'scanline',
+  'dots',
+  'minimal',
+];
+
 function parseQueryFlags(): {
   mode: MapMode;
   ticker: boolean;
@@ -46,6 +56,7 @@ function parseQueryFlags(): {
   cycleMs: number;
   perfMode: PerfMode;
   maxFps?: number;
+  style: MapStyle;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode: MapMode = params.get('mode')?.toLowerCase() === '3d' ? '3d' : '2d';
@@ -55,6 +66,10 @@ function parseQueryFlags(): {
   const perfParam = params.get('perf')?.toLowerCase();
   const perfMode: PerfMode =
     perfParam === 'high' || perfParam === 'low' || perfParam === 'auto' ? perfParam : 'auto';
+
+  const styleParam = params.get('style')?.toLowerCase() as MapStyle | undefined;
+  const style: MapStyle =
+    styleParam && VALID_STYLES.includes(styleParam) ? styleParam : 'auto';
 
   let maxFps: number | undefined;
   const fpsParam = params.get('fps');
@@ -80,7 +95,7 @@ function parseQueryFlags(): {
     }
   }
 
-  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps };
+  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps, style };
 }
 
 function boot(): void {
@@ -97,6 +112,7 @@ function boot(): void {
     cycleMs,
     perfMode,
     maxFps,
+    style,
   } = parseQueryFlags();
   let autoCycle = initialAuto;
   let cycleTimer: number | null = null;
@@ -166,7 +182,7 @@ function boot(): void {
     }, 160);
   };
 
-  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps });
+  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps, style });
   renderer.start();
   scheduleCycle(cycleMs);
 
