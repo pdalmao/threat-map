@@ -1,5 +1,5 @@
 :root {
-  --bg-deep: #03080f;
+  --bg-deep: #02070d;
   --bg-mid: #06111c;
   --hud-bg: rgba(5, 14, 24, 0.88);
   --hud-border: rgba(34, 211, 238, 0.18);
@@ -55,6 +55,27 @@ body {
 
 #map-canvas.is-3d.is-dragging {
   cursor: grabbing;
+}
+
+.hud-stats {
+  position: fixed;
+  top: 18px;
+  left: 20px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  contain: layout style paint;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-stats.hidden {
+  display: none;
 }
 
 .hud-top-right {
@@ -238,6 +259,12 @@ body {
 }
 
 @media (max-width: 640px) {
+  .hud-stats {
+    top: 12px;
+    left: 12px;
+    font-size: 10px;
+  }
+
   .hud-top-right {
     top: 12px;
     right: 12px;

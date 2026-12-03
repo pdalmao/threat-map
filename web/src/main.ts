@@ -2,7 +2,7 @@ import './styles.css';
 import { getCountryMeta } from './data/countries';
 import { ThreatScene, type AttackKind } from './map/arcs';
 import { MapControls, type MapMode } from './map/controls';
-import { MapRenderer, type PerfMode } from './map/renderer';
+import { MapRenderer, type PerfMode, type RenderStats } from './map/renderer';
 import { HudController } from './ui/hud';
 
 const AUTO_CYCLE_KEY = 'threat-map:auto-cycle';
@@ -46,11 +46,13 @@ function parseQueryFlags(): {
   cycleMs: number;
   perfMode: PerfMode;
   maxFps?: number;
+  stats: boolean;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode: MapMode = params.get('mode')?.toLowerCase() === '3d' ? '3d' : '2d';
   const ticker = params.get('ticker') !== '0';
   const legend = params.get('key') !== '0';
+  const stats = params.get('stats') === '1';
 
   const perfParam = params.get('perf')?.toLowerCase();
   const perfMode: PerfMode =
@@ -80,7 +82,7 @@ function parseQueryFlags(): {
     }
   }
 
-  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps };
+  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps, stats };
 }
 
 function boot(): void {
@@ -97,6 +99,7 @@ function boot(): void {
     cycleMs,
     perfMode,
     maxFps,
+    stats,
   } = parseQueryFlags();
   let autoCycle = initialAuto;
   let cycleTimer: number | null = null;
@@ -166,7 +169,16 @@ function boot(): void {
     }, 160);
   };
 
-  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps });
+  const statsEl = document.getElementById('stats');
+  let onStats: ((s: RenderStats) => void) | undefined;
+  if (stats && statsEl) {
+    statsEl.classList.remove('hidden');
+    onStats = (s) => {
+      statsEl.textContent = `${s.fps} FPS · ${s.drawMs.toFixed(1)} ms · T${s.tier} (${s.globe}) · ${s.pixelW}×${s.pixelH} · ${s.dirtyPct}% dirty`;
+    };
+  }
+
+  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps, onStats });
   renderer.start();
   scheduleCycle(cycleMs);
 

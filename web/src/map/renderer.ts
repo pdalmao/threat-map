@@ -1,5 +1,6 @@
 import {
   geoNaturalEarth1,
+  geoOrthographic,
   geoPath,
   type GeoContext,
   type GeoPermissibleObjects,
@@ -13,9 +14,20 @@ import { buildDotMatrix, type DotMatrixData } from './dotmatrix';
 
 export type PerfMode = 'auto' | 'high' | 'low';
 
+export interface RenderStats {
+  fps: number;
+  drawMs: number;
+  tier: number;
+  globe: 'wireframe' | 'dots';
+  pixelW: number;
+  pixelH: number;
+  dirtyPct: number;
+}
+
 export interface RendererOptions {
   perfMode?: PerfMode;
   maxFps?: number;
+  onStats?: (stats: RenderStats) => void;
 }
 
 interface QualityTier {
@@ -25,6 +37,7 @@ interface QualityTier {
   maxArcs: number;
   maxRipples: number;
   doubleRipple: boolean;
+  useDotGlobe: boolean;
 }
 
 const TIERS: readonly QualityTier[] = [
@@ -35,6 +48,7 @@ const TIERS: readonly QualityTier[] = [
     maxArcs: 36,
     maxRipples: 42,
     doubleRipple: true,
+    useDotGlobe: false,
   },
   {
     fps: 30,
@@ -43,6 +57,7 @@ const TIERS: readonly QualityTier[] = [
     maxArcs: 28,
     maxRipples: 32,
     doubleRipple: true,
+    useDotGlobe: false,
   },
   {
     fps: 24,
@@ -51,6 +66,7 @@ const TIERS: readonly QualityTier[] = [
     maxArcs: 20,
     maxRipples: 24,
     doubleRipple: false,
+    useDotGlobe: true,
   },
 ];
 
@@ -150,6 +166,7 @@ export class MapRenderer {
   private controls: MapControls;
   private perfMode: PerfMode;
   private maxFps?: number;
+  private onStats?: (stats: RenderStats) => void;
 
   private width = 0;
   private height = 0;
@@ -169,9 +186,11 @@ export class MapRenderer {
   private land2DCollection: GeoPermissibleObjects;
   private land2DMerged: GeoPermissibleObjects;
   private innerBorders2D: GeoPermissibleObjects;
+  private land3DCollection: GeoPermissibleObjects;
+  private innerBorders3D: GeoPermissibleObjects;
   private featureById = new Map<string, GeoPermissibleObjects>();
 
-  // Lazily populated only when entering 3D dot-matrix mode.
+  // Lazily populated only when entering 3D dot-matrix mode (Tier 2).
   private dotMatrix: DotMatrixData | null = null;
   private bucket0X = new Float32Array(0);
   private bucket0Y = new Float32Array(0);
@@ -181,6 +200,8 @@ export class MapRenderer {
   private bucket2Y = new Float32Array(0);
 
   private proj2D: GeoProjection = geoNaturalEarth1();
+  private proj3D: GeoProjection = geoOrthographic().clipAngle(90).precision(2);
+  private path3D: ReturnType<typeof geoPath>;
   private proj2DVersion = 0;
   private proj2DCache = new Map<string, [number, number] | null>();
   private path2DCache = new Map<string, CachedFlash2D>();
@@ -223,6 +244,10 @@ export class MapRenderer {
   private emaDrawMs = 0;
   private warmupFrames = 20;
   private slowFrames = 0;
+  private statsWindowStart = performance.now();
+  private statsFrames = 0;
+  private statsDrawMsSum = 0;
+  private statsDirtyPctSum = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -241,6 +266,7 @@ export class MapRenderer {
     this.lastMode = controls.mode;
     this.perfMode = options.perfMode ?? 'auto';
     this.maxFps = options.maxFps;
+    this.onStats = options.onStats;
 
     if (this.perfMode === 'high') {
       this.tierIndex = 0;
@@ -267,6 +293,7 @@ export class MapRenderer {
     const objects = (
       worldAtlas as unknown as {
         objects: {
+          land: Parameters<typeof feature>[1];
           countries: Parameters<typeof feature>[1] &
             Parameters<typeof mesh>[1] & { geometries: Array<{ id?: string | number }> };
         };
@@ -295,6 +322,12 @@ export class MapRenderer {
       { type: 'GeometryCollection', geometries: geoms2D } as unknown as Parameters<typeof mesh>[1],
       (a, b) => a !== b,
     ) as unknown as GeoPermissibleObjects;
+    this.land3DCollection = feature(topology, objects.land) as unknown as GeoPermissibleObjects;
+    this.innerBorders3D = mesh(
+      topology,
+      objects.countries,
+      (a, b) => a !== b,
+    ) as unknown as GeoPermissibleObjects;
 
     for (const f of rawCountries.features) {
       const id = normCountryId(f.id);
@@ -302,6 +335,8 @@ export class MapRenderer {
         this.featureById.set(id, f as unknown as GeoPermissibleObjects);
       }
     }
+
+    this.path3D = geoPath(this.proj3D, this.ctx);
 
     this.resize();
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -313,6 +348,10 @@ export class MapRenderer {
     this.running = true;
     this.lastFrameTime = performance.now();
     this.lastRenderTime = 0;
+    this.statsWindowStart = this.lastFrameTime;
+    this.statsFrames = 0;
+    this.statsDrawMsSum = 0;
+    this.statsDirtyPctSum = 0;
     if (!document.hidden && !this.rafId) {
       this.rafId = requestAnimationFrame(this.tick);
     }
@@ -338,6 +377,10 @@ export class MapRenderer {
     }
     this.lastFrameTime = performance.now();
     this.lastRenderTime = 0;
+    this.statsWindowStart = this.lastFrameTime;
+    this.statsFrames = 0;
+    this.statsDrawMsSum = 0;
+    this.statsDirtyPctSum = 0;
     if (this.running && !this.rafId) {
       this.rafId = requestAnimationFrame(this.tick);
     }
@@ -373,6 +416,9 @@ export class MapRenderer {
       const drawMs = performance.now() - t0;
 
       this.updateGovernor(drawMs);
+      if (this.onStats) {
+        this.recordStats(now, drawMs, tier);
+      }
     }
 
     if (this.running && !document.hidden) {
@@ -474,6 +520,12 @@ export class MapRenderer {
     this.globeCx = this.width / 2;
     this.globeCy = this.height / 2;
     this.globeR = radius;
+    this.proj3D = geoOrthographic()
+      .translate([this.globeCx, this.globeCy])
+      .scale(radius)
+      .clipAngle(90)
+      .precision(2);
+    this.path3D = geoPath(this.proj3D, this.ctx);
 
     this.proj2DVersion++;
     this.proj2DCache.clear();
@@ -527,22 +579,13 @@ export class MapRenderer {
     bctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
     bctx.globalAlpha = 1;
 
-    const bgGrad = bctx.createRadialGradient(
-      this.width * 0.5,
-      this.height * 0.48,
-      20,
-      this.width * 0.5,
-      this.height * 0.5,
-      Math.max(this.width, this.height) * 0.72,
-    );
-    bgGrad.addColorStop(0, '#05101c');
-    bgGrad.addColorStop(1, '#02070d');
-    bctx.fillStyle = bgGrad;
+    // Deep matte obsidian background matching the darker wireframe theme
+    bctx.fillStyle = '#02070d';
     bctx.fillRect(0, 0, this.width, this.height);
 
     if (mode === '2d') {
       // Minimal tactical grid
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.05)';
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.045)';
       bctx.lineWidth = 0.75;
       bctx.beginPath();
       for (let r = 1; r <= 4; r++) {
@@ -561,29 +604,19 @@ export class MapRenderer {
       const path = geoPath(this.proj2D, bctx);
       bctx.beginPath();
       path(this.land2DMerged);
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.58)';
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.56)';
       bctx.lineWidth = 1.1;
       bctx.stroke();
 
       bctx.beginPath();
       path(this.innerBorders2D);
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.15)';
       bctx.lineWidth = 0.6;
       bctx.stroke();
     } else {
       const cx = this.globeCx;
       const cy = this.globeCy;
       const r = this.globeR;
-
-      // Atmospheric rim glow
-      const halo = bctx.createRadialGradient(cx, cy, r * 0.92, cx, cy, r * 1.14);
-      halo.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
-      halo.addColorStop(0.55, 'rgba(16, 185, 129, 0.05)');
-      halo.addColorStop(1, 'rgba(2, 7, 13, 0)');
-      bctx.fillStyle = halo;
-      bctx.beginPath();
-      bctx.arc(cx, cy, r * 1.14, 0, TWO_PI);
-      bctx.fill();
 
       // Subtle outer orbital ring
       bctx.beginPath();
@@ -592,23 +625,13 @@ export class MapRenderer {
       bctx.lineWidth = 0.8;
       bctx.stroke();
 
-      // Shaded holographic sphere disc
-      const oceanGrad = bctx.createRadialGradient(
-        cx - r * 0.25,
-        cy - r * 0.25,
-        r * 0.1,
-        cx,
-        cy,
-        r,
-      );
-      oceanGrad.addColorStop(0, '#081728');
-      oceanGrad.addColorStop(1, '#040b14');
-      bctx.fillStyle = oceanGrad;
+      // Dark matte sphere disc
       bctx.beginPath();
       bctx.arc(cx, cy, r, 0, TWO_PI);
+      bctx.fillStyle = '#030a14';
       bctx.fill();
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.36)';
-      bctx.lineWidth = 1.2;
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.34)';
+      bctx.lineWidth = 1.1;
       bctx.stroke();
     }
 
@@ -648,6 +671,40 @@ export class MapRenderer {
     this.currDirtyCount++;
   }
 
+  private recordStats(now: number, drawMs: number, tier: QualityTier): void {
+    const totalPixels = this.canvas.width * this.canvas.height;
+    let dirtyArea = 0;
+    if (this.prevFullDirty) {
+      dirtyArea = totalPixels;
+    } else {
+      for (let i = 0; i < this.prevDirtyCount; i++) {
+        dirtyArea += this.prevDirty[i * 4 + 2] * this.prevDirty[i * 4 + 3];
+      }
+    }
+    const dirtyPct = totalPixels > 0 ? Math.min(100, Math.round((dirtyArea / totalPixels) * 100)) : 0;
+
+    this.statsFrames++;
+    this.statsDrawMsSum += drawMs;
+    this.statsDirtyPctSum += dirtyPct;
+
+    const elapsedMs = now - this.statsWindowStart;
+    if (elapsedMs >= 500 && this.statsFrames > 0) {
+      this.onStats?.({
+        fps: Math.round((this.statsFrames * 1000) / elapsedMs),
+        drawMs: this.statsDrawMsSum / this.statsFrames,
+        tier: this.tierIndex,
+        globe: tier.useDotGlobe ? 'dots' : 'wireframe',
+        pixelW: this.canvas.width,
+        pixelH: this.canvas.height,
+        dirtyPct: Math.round(this.statsDirtyPctSum / this.statsFrames),
+      });
+      this.statsWindowStart = now;
+      this.statsFrames = 0;
+      this.statsDrawMsSum = 0;
+      this.statsDirtyPctSum = 0;
+    }
+  }
+
   private draw(now: number, tier: QualityTier): void {
     const mode = this.controls.mode;
     const ctx = this.ctx;
@@ -657,8 +714,10 @@ export class MapRenderer {
 
     if (mode === '2d') {
       this.draw2DFlashes(ctx, now);
-    } else {
+    } else if (tier.useDotGlobe) {
       this.draw3DDotMatrix(ctx, now);
+    } else {
+      this.draw3DWireframe(ctx, now);
     }
 
     this.drawRipples(ctx, now, mode, tier.doubleRipple);
@@ -671,6 +730,55 @@ export class MapRenderer {
     this.currDirty = tmp;
     this.prevDirtyCount = this.currDirtyCount;
     this.prevFullDirty = this.currFullDirty;
+  }
+
+  private draw3DWireframe(ctx: CanvasRenderingContext2D, now: number): void {
+    this.updateRotationMatrix(this.controls.rotation);
+    this.proj3D.rotate(this.controls.rotation);
+
+    const dirtySpan = this.globeR * 1.32;
+    this.markDirty(
+      this.globeCx - dirtySpan,
+      this.globeCy - dirtySpan,
+      this.globeCx + dirtySpan,
+      this.globeCy + dirtySpan,
+    );
+
+    ctx.beginPath();
+    this.path3D(this.land3DCollection);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.52)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    this.path3D(this.innerBorders3D);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+
+    if (this.scene.flashes.size > 0) {
+      ctx.lineWidth = 1.1;
+      for (const [id, flash] of this.scene.flashes.entries()) {
+        const feat = this.featureById.get(id);
+        if (!feat) {
+          continue;
+        }
+        const p = (now - flash.createdAt) / flash.durationMs;
+        if (p < 0 || p > 1) {
+          continue;
+        }
+        const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+        ctx.beginPath();
+        this.path3D(feat);
+        ctx.fillStyle = flash.color;
+        ctx.globalAlpha = 0.28 * intensity;
+        ctx.fill();
+        ctx.strokeStyle = flash.color;
+        ctx.globalAlpha = 0.85 * intensity;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
   }
 
   private draw2DFlashes(ctx: CanvasRenderingContext2D, now: number): void {
