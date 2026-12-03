@@ -2,7 +2,7 @@ import './styles.css';
 import { getCountryMeta } from './data/countries';
 import { ThreatScene, type AttackKind } from './map/arcs';
 import { MapControls, type MapMode } from './map/controls';
-import { MapRenderer } from './map/renderer';
+import { MapRenderer, type PerfMode } from './map/renderer';
 import { HudController } from './ui/hud';
 
 const AUTO_CYCLE_KEY = 'threat-map:auto-cycle';
@@ -44,11 +44,26 @@ function parseQueryFlags(): {
   legend: boolean;
   autoCycle: boolean;
   cycleMs: number;
+  perfMode: PerfMode;
+  maxFps?: number;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode: MapMode = params.get('mode')?.toLowerCase() === '3d' ? '3d' : '2d';
   const ticker = params.get('ticker') !== '0';
   const legend = params.get('key') !== '0';
+
+  const perfParam = params.get('perf')?.toLowerCase();
+  const perfMode: PerfMode =
+    perfParam === 'high' || perfParam === 'low' || perfParam === 'auto' ? perfParam : 'auto';
+
+  let maxFps: number | undefined;
+  const fpsParam = params.get('fps');
+  if (fpsParam !== null) {
+    const parsedFps = Number(fpsParam);
+    if (Number.isFinite(parsedFps) && parsedFps > 0) {
+      maxFps = Math.max(10, Math.min(60, Math.round(parsedFps)));
+    }
+  }
 
   let autoCycle = loadStoredAutoCycle();
   let cycleMs = DEFAULT_CYCLE_MS;
@@ -65,7 +80,7 @@ function parseQueryFlags(): {
     }
   }
 
-  return { mode, ticker, legend, autoCycle, cycleMs };
+  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps };
 }
 
 function boot(): void {
@@ -74,7 +89,15 @@ function boot(): void {
     throw new Error('Missing #map-canvas element');
   }
 
-  const { mode, ticker, legend, autoCycle: initialAuto, cycleMs } = parseQueryFlags();
+  const {
+    mode,
+    ticker,
+    legend,
+    autoCycle: initialAuto,
+    cycleMs,
+    perfMode,
+    maxFps,
+  } = parseQueryFlags();
   let autoCycle = initialAuto;
   let cycleTimer: number | null = null;
   let fadeTimer: number | null = null;
@@ -143,7 +166,7 @@ function boot(): void {
     }, 160);
   };
 
-  const renderer = new MapRenderer(canvas, scene, controls);
+  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps });
   renderer.start();
   scheduleCycle(cycleMs);
 
@@ -182,8 +205,8 @@ function boot(): void {
         return;
       }
       const kind: AttackKind = parsed.k === 'l7' ? 'l7' : 'l3';
-      const colour = scene.addEvent(src, dst, performance.now(), kind);
-      hud.pushTicker(src.name, dst.name, colour);
+      scene.addEvent(src, dst, performance.now(), kind);
+      hud.pushTicker(src.name, dst.name, kind);
     };
 
     eventSource.onerror = () => {
@@ -199,6 +222,15 @@ function boot(): void {
     if (!document.hidden && !eventSource && reconnectTimer === null) {
       connect();
     }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    eventSource?.close();
+    eventSource = null;
   });
 
   connect();

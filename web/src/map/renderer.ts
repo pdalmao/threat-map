@@ -1,22 +1,69 @@
 import {
-  geoDistance,
-  geoGraticule10,
-  geoInterpolate,
+  geoGraticule,
   geoNaturalEarth1,
   geoOrthographic,
   geoPath,
-  geoRotation,
+  type GeoContext,
   type GeoPermissibleObjects,
   type GeoProjection,
 } from 'd3-geo';
-import { feature } from 'topojson-client';
-import worldAtlas from 'visionscarto-world-atlas/world/50m.json';
-import { ThreatScene, type ArcItem } from './arcs';
-import type { MapControls } from './controls';
+import { feature, mesh } from 'topojson-client';
+import worldAtlas from 'visionscarto-world-atlas/world/110m.json';
+import { ARC_STEPS, COLOR_L7, ThreatScene, type ArcItem } from './arcs';
+import type { MapControls, MapMode } from './controls';
+
+export type PerfMode = 'auto' | 'high' | 'low';
+
+export interface RendererOptions {
+  perfMode?: PerfMode;
+  maxFps?: number;
+}
+
+interface QualityTier {
+  fps: number;
+  maxPixels: number;
+  maxDpr: number;
+  maxArcs: number;
+  maxRipples: number;
+  draw3DGraticule: boolean;
+  doubleRipple: boolean;
+}
+
+const TIERS: readonly QualityTier[] = [
+  {
+    fps: 60,
+    maxPixels: 1920 * 1080,
+    maxDpr: 1.5,
+    maxArcs: 40,
+    maxRipples: 48,
+    draw3DGraticule: true,
+    doubleRipple: true,
+  },
+  {
+    fps: 30,
+    maxPixels: 1920 * 1080,
+    maxDpr: 1,
+    maxArcs: 32,
+    maxRipples: 36,
+    draw3DGraticule: true,
+    doubleRipple: true,
+  },
+  {
+    fps: 24,
+    maxPixels: 1280 * 720,
+    maxDpr: 1,
+    maxArcs: 22,
+    maxRipples: 26,
+    draw3DGraticule: false,
+    doubleRipple: false,
+  },
+];
 
 const DEG2RAD = Math.PI / 180;
-const ARC_STEPS = 42;
+const TWO_PI = Math.PI * 2;
 const MAX_VISIBLE_LABELS = 5;
+const SPRITE_LOGICAL_SIZE = 18;
+const DOMESTIC_STEPS = 20;
 
 interface WorldFeature {
   type: 'Feature';
@@ -25,18 +72,63 @@ interface WorldFeature {
   geometry: GeoPermissibleObjects;
 }
 
-interface ProjectedPoint {
-  x: number;
-  y: number;
-  visible: boolean;
+function detectLowHardware(): boolean {
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const lowCores = typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency <= 4;
+  const lowMemory = typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4;
+  return lowCores || lowMemory;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+function buildGlowSprite(canvas: HTMLCanvasElement, rgb: string, scale: number): void {
+  const pxSize = Math.max(18, Math.ceil(SPRITE_LOGICAL_SIZE * scale));
+  if (canvas.width !== pxSize || canvas.height !== pxSize) {
+    canvas.width = pxSize;
+    canvas.height = pxSize;
+  }
+  const sctx = canvas.getContext('2d');
+  if (!sctx) {
+    return;
+  }
+  sctx.setTransform(pxSize / SPRITE_LOGICAL_SIZE, 0, 0, pxSize / SPRITE_LOGICAL_SIZE, 0, 0);
+  sctx.clearRect(0, 0, SPRITE_LOGICAL_SIZE, SPRITE_LOGICAL_SIZE);
+
+  const half = SPRITE_LOGICAL_SIZE * 0.5;
+  const grad = sctx.createRadialGradient(half, half, 0.5, half, half, 8);
+  grad.addColorStop(0, 'rgba(236, 254, 255, 1)');
+  grad.addColorStop(0.24, `rgba(${rgb}, 0.92)`);
+  grad.addColorStop(0.55, `rgba(${rgb}, 0.34)`);
+  grad.addColorStop(1, `rgba(${rgb}, 0)`);
+
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, 8, 0, TWO_PI);
+  sctx.fill();
+}
+
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.arcTo(x + w, y, x + w, y + rr, rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+  ctx.lineTo(x + rr, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rr, rr);
+  ctx.lineTo(x, y + rr);
+  ctx.arcTo(x, y, x + rr, y, rr);
+  ctx.closePath();
 }
 
 export class MapRenderer {
@@ -44,24 +136,74 @@ export class MapRenderer {
   private ctx: CanvasRenderingContext2D;
   private scene: ThreatScene;
   private controls: MapControls;
+  private perfMode: PerfMode;
+  private maxFps?: number;
 
   private width = 0;
   private height = 0;
-  private dpr = 1;
+  private renderScale = 1;
+  private tierIndex = 0;
 
-  private allCollection: GeoPermissibleObjects;
+  private backdropCanvas: HTMLCanvasElement;
+  private backdropCtx: CanvasRenderingContext2D;
+  private backdropMode: MapMode | null = null;
+  private backdropDirty = true;
+
+  private spriteL3: HTMLCanvasElement;
+  private spriteL7: HTMLCanvasElement;
+  private spriteScale = 0;
+
   private land2DCollection: GeoPermissibleObjects;
-  private graticule = geoGraticule10();
+  private land3DCollection: GeoPermissibleObjects;
+  private innerBorders3D: GeoPermissibleObjects;
+  private graticule = geoGraticule().step([20, 20])();
   private featureById = new Map<string, GeoPermissibleObjects>();
 
   private proj2D: GeoProjection = geoNaturalEarth1();
-  private proj3D: GeoProjection = geoOrthographic().clipAngle(90);
+  private proj3D: GeoProjection = geoOrthographic().clipAngle(90).precision(2);
+  private path3D: ReturnType<typeof geoPath>;
+
+  private proj2DVersion = 0;
+  private proj2DCache = new Map<string, [number, number] | null>();
+  private path2DCache = new Map<string, Path2D>();
+  private labelWidthCache = new Map<string, number>();
+
+  // 3x3 rotation matrix for fast per-frame 3D point projection.
+  private m00 = 1;
+  private m01 = 0;
+  private m02 = 0;
+  private m10 = 0;
+  private m11 = 1;
+  private m12 = 0;
+  private m20 = 0;
+  private m21 = 0;
+  private m22 = 1;
+  private globeCx = 0;
+  private globeCy = 0;
+  private globeR = 1;
+
+  // Reusable scratch buffers to avoid per-frame allocations.
+  private scratchX = new Float32Array(ARC_STEPS + 2);
+  private scratchY = new Float32Array(ARC_STEPS + 2);
+  private scratchVis = new Uint8Array(ARC_STEPS + 2);
+  private placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
 
   private resizeObserver: ResizeObserver;
+  private running = false;
   private rafId = 0;
   private lastFrameTime = performance.now();
+  private lastRenderTime = 0;
+  private lastMode: MapMode;
+  private emaDrawMs = 0;
+  private warmupFrames = 20;
+  private slowFrames = 0;
 
-  constructor(canvas: HTMLCanvasElement, scene: ThreatScene, controls: MapControls) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    scene: ThreatScene,
+    controls: MapControls,
+    options: RendererOptions = {},
+  ) {
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) {
@@ -70,9 +212,41 @@ export class MapRenderer {
     this.ctx = context;
     this.scene = scene;
     this.controls = controls;
+    this.lastMode = controls.mode;
+    this.perfMode = options.perfMode ?? 'auto';
+    this.maxFps = options.maxFps;
+
+    if (this.perfMode === 'high') {
+      this.tierIndex = 0;
+    } else if (this.perfMode === 'low') {
+      this.tierIndex = 2;
+    } else {
+      this.tierIndex = detectLowHardware() ? 1 : 0;
+    }
+
+    const initialTier = TIERS[this.tierIndex];
+    this.scene.setLimits(initialTier.maxArcs, initialTier.maxRipples);
+
+    this.backdropCanvas = document.createElement('canvas');
+    const bctx = this.backdropCanvas.getContext('2d', { alpha: false });
+    if (!bctx) {
+      throw new Error('Offscreen 2D canvas context unavailable');
+    }
+    this.backdropCtx = bctx;
+
+    this.spriteL3 = document.createElement('canvas');
+    this.spriteL7 = document.createElement('canvas');
 
     const topology = worldAtlas as unknown as Parameters<typeof feature>[0];
-    const objects = (worldAtlas as unknown as { objects: { countries: Parameters<typeof feature>[1] } }).objects;
+    const objects = (
+      worldAtlas as unknown as {
+        objects: {
+          land: Parameters<typeof feature>[1];
+          countries: Parameters<typeof feature>[1] & Parameters<typeof mesh>[1];
+        };
+      }
+    ).objects;
+
     const rawCountries = feature(topology, objects.countries) as unknown as {
       type: 'FeatureCollection';
       features: WorldFeature[];
@@ -87,11 +261,16 @@ export class MapRenderer {
     };
 
     const features2D = rawCountries.features.filter((f) => normId(f.id) !== '010');
-    this.allCollection = rawCountries as unknown as GeoPermissibleObjects;
     this.land2DCollection = {
       type: 'FeatureCollection',
       features: features2D,
     } as unknown as GeoPermissibleObjects;
+    this.land3DCollection = feature(topology, objects.land) as unknown as GeoPermissibleObjects;
+    this.innerBorders3D = mesh(
+      topology,
+      objects.countries,
+      (a, b) => a !== b,
+    ) as unknown as GeoPermissibleObjects;
 
     for (const f of rawCountries.features) {
       const id = normId(f.id);
@@ -100,39 +279,149 @@ export class MapRenderer {
       }
     }
 
+    this.path3D = geoPath(this.proj3D, this.ctx);
+
     this.resize();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.canvas);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   start(): void {
+    this.running = true;
     this.lastFrameTime = performance.now();
-    const loop = (now: number) => {
-      const dtSec = Math.min(0.1, (now - this.lastFrameTime) / 1000);
-      this.lastFrameTime = now;
-
-      this.controls.tick(dtSec, now);
-      this.scene.update(now);
-      this.draw(now);
-
-      this.rafId = requestAnimationFrame(loop);
-    };
-    this.rafId = requestAnimationFrame(loop);
+    this.lastRenderTime = 0;
+    if (!document.hidden && !this.rafId) {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
   }
 
   destroy(): void {
-    cancelAnimationFrame(this.rafId);
+    this.running = false;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
     this.resizeObserver.disconnect();
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+      return;
+    }
+    this.lastFrameTime = performance.now();
+    this.lastRenderTime = 0;
+    if (this.running && !this.rafId) {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private tick = (now: number): void => {
+    this.rafId = 0;
+    if (!this.running || document.hidden) {
+      return;
+    }
+
+    if (this.controls.mode !== this.lastMode) {
+      this.lastMode = this.controls.mode;
+      this.warmupFrames = 20;
+      this.slowFrames = 0;
+      this.emaDrawMs = 0;
+    }
+
+    const tier = TIERS[this.tierIndex];
+    const effectiveFps = this.maxFps ? Math.min(tier.fps, this.maxFps) : tier.fps;
+    const minIntervalMs = 1000 / effectiveFps - 1;
+
+    if (this.lastRenderTime === 0 || now - this.lastRenderTime >= minIntervalMs) {
+      const dtSec = Math.min(0.1, (now - this.lastFrameTime) / 1000);
+      this.lastFrameTime = now;
+      this.lastRenderTime = now;
+
+      this.controls.tick(dtSec, now);
+      this.scene.update(now);
+
+      const t0 = performance.now();
+      this.draw(now, tier);
+      const drawMs = performance.now() - t0;
+
+      this.updateGovernor(drawMs);
+    }
+
+    if (this.running && !document.hidden) {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private updateGovernor(drawMs: number): void {
+    if (this.perfMode !== 'auto' || this.tierIndex >= TIERS.length - 1) {
+      return;
+    }
+    if (this.warmupFrames > 0) {
+      this.warmupFrames--;
+      return;
+    }
+
+    this.emaDrawMs = this.emaDrawMs === 0 ? drawMs : this.emaDrawMs * 0.85 + drawMs * 0.15;
+    const thresholdMs = this.tierIndex === 0 ? 12 : 24;
+    if (this.emaDrawMs > thresholdMs) {
+      this.slowFrames++;
+      if (this.slowFrames >= 30) {
+        this.stepDownTier();
+      }
+    } else {
+      this.slowFrames = Math.max(0, this.slowFrames - 1);
+    }
+  }
+
+  private stepDownTier(): void {
+    if (this.tierIndex >= TIERS.length - 1) {
+      return;
+    }
+    const prevTier = TIERS[this.tierIndex];
+    this.tierIndex++;
+    const nextTier = TIERS[this.tierIndex];
+
+    this.scene.setLimits(nextTier.maxArcs, nextTier.maxRipples);
+    this.emaDrawMs = 0;
+    this.slowFrames = 0;
+    this.warmupFrames = 15;
+
+    if (nextTier.maxPixels !== prevTier.maxPixels || nextTier.maxDpr !== prevTier.maxDpr) {
+      this.resize();
+    }
   }
 
   private resize(): void {
     const rect = this.canvas.getBoundingClientRect();
     this.width = Math.max(1, rect.width);
     this.height = Math.max(1, rect.height);
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
 
-    this.canvas.width = Math.round(this.width * this.dpr);
-    this.canvas.height = Math.round(this.height * this.dpr);
+    const tier = TIERS[this.tierIndex];
+    let scale = Math.min(tier.maxDpr, window.devicePixelRatio || 1);
+    const totalPixels = this.width * scale * (this.height * scale);
+    if (totalPixels > tier.maxPixels) {
+      scale = Math.sqrt(tier.maxPixels / (this.width * this.height));
+    }
+    this.renderScale = Math.max(0.5, scale);
+
+    const pixelW = Math.max(1, Math.round(this.width * this.renderScale));
+    const pixelH = Math.max(1, Math.round(this.height * this.renderScale));
+    this.canvas.width = pixelW;
+    this.canvas.height = pixelH;
+    this.backdropCanvas.width = pixelW;
+    this.backdropCanvas.height = pixelH;
+
+    if (Math.abs(this.spriteScale - this.renderScale) > 0.01) {
+      this.spriteScale = this.renderScale;
+      buildGlowSprite(this.spriteL3, '34, 211, 238', this.renderScale);
+      buildGlowSprite(this.spriteL7, '16, 185, 129', this.renderScale);
+    }
 
     const padX = Math.max(16, this.width * 0.025);
     const padY = Math.max(18, this.height * 0.04);
@@ -145,19 +434,32 @@ export class MapRenderer {
     );
 
     const radius = Math.min(this.width, this.height) * 0.42;
+    this.globeCx = this.width / 2;
+    this.globeCy = this.height / 2;
+    this.globeR = radius;
     this.proj3D = geoOrthographic()
-      .translate([this.width / 2, this.height / 2])
+      .translate([this.globeCx, this.globeCy])
       .scale(radius)
-      .clipAngle(90);
+      .clipAngle(90)
+      .precision(2);
+    this.path3D = geoPath(this.proj3D, this.ctx);
+
+    this.proj2DVersion++;
+    this.proj2DCache.clear();
+    this.path2DCache.clear();
+    this.backdropDirty = true;
+    this.warmupFrames = 10;
+    this.slowFrames = 0;
   }
 
-  private draw(now: number): void {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.scale(this.dpr, this.dpr);
+  private ensureBackdrop(mode: MapMode): void {
+    if (!this.backdropDirty && this.backdropMode === mode) {
+      return;
+    }
+    const bctx = this.backdropCtx;
+    bctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
 
-    // Deep obsidian background
-    const bgGrad = ctx.createRadialGradient(
+    const bgGrad = bctx.createRadialGradient(
       this.width * 0.5,
       this.height * 0.48,
       20,
@@ -167,227 +469,324 @@ export class MapRenderer {
     );
     bgGrad.addColorStop(0, '#071422');
     bgGrad.addColorStop(1, '#03080f');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, this.width, this.height);
+    bctx.fillStyle = bgGrad;
+    bctx.fillRect(0, 0, this.width, this.height);
 
-    if (this.controls.mode === '2d') {
-      this.draw2DMap(ctx, now);
+    if (mode === '2d') {
+      const path = geoPath(this.proj2D, bctx);
+      bctx.beginPath();
+      path(this.graticule);
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.055)';
+      bctx.lineWidth = 0.6;
+      bctx.stroke();
+
+      bctx.beginPath();
+      path(this.land2DCollection);
+      bctx.fillStyle = '#0b1929';
+      bctx.fill();
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.22)';
+      bctx.lineWidth = 0.75;
+      bctx.stroke();
     } else {
-      this.draw3DGlobe(ctx, now);
+      const cx = this.globeCx;
+      const cy = this.globeCy;
+      const radius = this.globeR;
+
+      // Outer atmospheric rim glow
+      const halo = bctx.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius * 1.14);
+      halo.addColorStop(0, 'rgba(34, 211, 238, 0.16)');
+      halo.addColorStop(0.55, 'rgba(16, 185, 129, 0.06)');
+      halo.addColorStop(1, 'rgba(3, 8, 15, 0)');
+      bctx.fillStyle = halo;
+      bctx.beginPath();
+      bctx.arc(cx, cy, radius * 1.14, 0, TWO_PI);
+      bctx.fill();
+
+      // Ocean sphere
+      const oceanGrad = bctx.createRadialGradient(
+        cx - radius * 0.25,
+        cy - radius * 0.25,
+        radius * 0.1,
+        cx,
+        cy,
+        radius,
+      );
+      oceanGrad.addColorStop(0, '#091a2d');
+      oceanGrad.addColorStop(1, '#040c16');
+      bctx.fillStyle = oceanGrad;
+      bctx.beginPath();
+      bctx.arc(cx, cy, radius, 0, TWO_PI);
+      bctx.fill();
+      bctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
+      bctx.lineWidth = 1.1;
+      bctx.stroke();
     }
 
-    this.drawRipples(ctx, now);
-    this.drawArcs(ctx, now);
-    this.drawLabels(ctx, now);
-
-    ctx.restore();
+    this.backdropMode = mode;
+    this.backdropDirty = false;
   }
 
-  private draw2DMap(ctx: CanvasRenderingContext2D, now: number): void {
-    const path = geoPath(this.proj2D, ctx);
+  private draw(now: number, tier: QualityTier): void {
+    const mode = this.controls.mode;
+    this.ensureBackdrop(mode);
 
-    // Subtle graticule
-    ctx.beginPath();
-    path(this.graticule);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.055)';
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(this.backdropCanvas, 0, 0);
+    ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
 
-    // Base landmasses
-    ctx.beginPath();
-    path(this.land2DCollection);
-    ctx.fillStyle = '#0b1929';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.22)';
-    ctx.lineWidth = 0.75;
-    ctx.stroke();
+    if (mode === '2d') {
+      this.draw2DFlashes(ctx, now);
+    } else {
+      this.draw3DGlobe(ctx, now, tier.draw3DGraticule);
+    }
 
-    this.drawFlashes(ctx, path, now);
+    this.drawRipples(ctx, now, mode, tier.doubleRipple);
+    this.drawArcs(ctx, now, mode);
+    this.drawLabels(ctx, now, mode);
+    ctx.globalAlpha = 1;
   }
 
-  private draw3DGlobe(ctx: CanvasRenderingContext2D, now: number): void {
-    this.proj3D.rotate(this.controls.rotation);
-    const path = geoPath(this.proj3D, ctx);
-    const cx = this.width / 2;
-    const cy = this.height / 2;
-    const radius = this.proj3D.scale();
-
-    // Outer atmospheric rim glow
-    const halo = ctx.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius * 1.14);
-    halo.addColorStop(0, 'rgba(34, 211, 238, 0.16)');
-    halo.addColorStop(0.55, 'rgba(16, 185, 129, 0.06)');
-    halo.addColorStop(1, 'rgba(3, 8, 15, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius * 1.14, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Ocean sphere
-    ctx.beginPath();
-    path({ type: 'Sphere' });
-    const oceanGrad = ctx.createRadialGradient(
-      cx - radius * 0.25,
-      cy - radius * 0.25,
-      radius * 0.1,
-      cx,
-      cy,
-      radius,
-    );
-    oceanGrad.addColorStop(0, '#091a2d');
-    oceanGrad.addColorStop(1, '#040c16');
-    ctx.fillStyle = oceanGrad;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
+  private draw2DFlashes(ctx: CanvasRenderingContext2D, now: number): void {
+    if (this.scene.flashes.size === 0) {
+      return;
+    }
+    const pathGen = geoPath(this.proj2D);
     ctx.lineWidth = 1.1;
-    ctx.stroke();
 
-    // Graticule
-    ctx.beginPath();
-    path(this.graticule);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.07)';
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
-
-    // Landmasses
-    ctx.beginPath();
-    path(this.allCollection);
-    ctx.fillStyle = '#0c1d30';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
-    ctx.lineWidth = 0.75;
-    ctx.stroke();
-
-    this.drawFlashes(ctx, path, now);
-  }
-
-  private drawFlashes(
-    ctx: CanvasRenderingContext2D,
-    path: ReturnType<typeof geoPath>,
-    now: number,
-  ): void {
     for (const [id, flash] of this.scene.flashes.entries()) {
-      if (this.controls.mode === '2d' && id === '010') {
-        continue;
-      }
-      const feat = this.featureById.get(id);
-      if (!feat) {
+      if (id === '010') {
         continue;
       }
       const p = (now - flash.createdAt) / flash.durationMs;
       if (p < 0 || p > 1) {
         continue;
       }
+
+      let path2d = this.path2DCache.get(id);
+      if (!path2d) {
+        const feat = this.featureById.get(id);
+        if (!feat) {
+          continue;
+        }
+        path2d = new Path2D();
+        pathGen.context(path2d as unknown as GeoContext)(feat);
+        this.path2DCache.set(id, path2d);
+      }
+
       const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+      ctx.fillStyle = flash.color;
+      ctx.globalAlpha = 0.28 * intensity;
+      ctx.fill(path2d);
+
+      ctx.strokeStyle = flash.color;
+      ctx.globalAlpha = 0.75 * intensity;
+      ctx.stroke(path2d);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private draw3DGlobe(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    drawGraticule: boolean,
+  ): void {
+    this.updateRotationMatrix(this.controls.rotation);
+    this.proj3D.rotate(this.controls.rotation);
+
+    if (drawGraticule) {
       ctx.beginPath();
-      path(feat);
-      ctx.fillStyle = hexToRgba(flash.color, 0.28 * intensity);
-      ctx.fill();
-      ctx.strokeStyle = hexToRgba(flash.color, 0.75 * intensity);
-      ctx.lineWidth = 1.1;
+      this.path3D(this.graticule);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.07)';
+      ctx.lineWidth = 0.6;
       ctx.stroke();
+    }
+
+    // Landmasses in a single merged geometry pass, plus interior borders once.
+    ctx.beginPath();
+    this.path3D(this.land3DCollection);
+    ctx.fillStyle = '#0c1d30';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+
+    ctx.beginPath();
+    this.path3D(this.innerBorders3D);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.18)';
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
+
+    if (this.scene.flashes.size > 0) {
+      ctx.lineWidth = 1.1;
+      for (const [id, flash] of this.scene.flashes.entries()) {
+        const feat = this.featureById.get(id);
+        if (!feat) {
+          continue;
+        }
+        const p = (now - flash.createdAt) / flash.durationMs;
+        if (p < 0 || p > 1) {
+          continue;
+        }
+        const intensity = Math.sin(Math.PI * Math.min(1, p * 1.2)) * (1 - p * 0.5);
+        ctx.beginPath();
+        this.path3D(feat);
+        ctx.fillStyle = flash.color;
+        ctx.globalAlpha = 0.28 * intensity;
+        ctx.fill();
+        ctx.strokeStyle = flash.color;
+        ctx.globalAlpha = 0.75 * intensity;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     }
   }
 
-  private drawRipples(ctx: CanvasRenderingContext2D, now: number): void {
-    for (const ripple of this.scene.ripples) {
-      const pt = this.projectPoint(ripple.coords, 1);
-      if (!pt.visible) {
-        continue;
-      }
+  private drawRipples(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    mode: MapMode,
+    doubleRipple: boolean,
+  ): void {
+    for (let i = 0; i < this.scene.ripples.length; i++) {
+      const ripple = this.scene.ripples[i];
       const p = (now - ripple.createdAt) / ripple.durationMs;
       if (p < 0 || p > 1) {
         continue;
       }
 
+      let px = 0;
+      let py = 0;
+      if (mode === '2d') {
+        const pt = this.get2DCountryPoint(ripple.code, ripple.coords);
+        if (!pt) {
+          continue;
+        }
+        px = pt[0];
+        py = pt[1];
+      } else {
+        const [ux, uy, uz] = ripple.unit;
+        const rz = this.m20 * ux + this.m21 * uy + this.m22 * uz;
+        if (rz < -0.02) {
+          continue;
+        }
+        const rx = this.m00 * ux + this.m01 * uy + this.m02 * uz;
+        const ry = this.m10 * ux + this.m11 * uy + this.m12 * uz;
+        px = this.globeCx + this.globeR * rx;
+        py = this.globeCy - this.globeR * ry;
+      }
+
+      ctx.strokeStyle = ripple.color;
+
       if (ripple.kind === 'origin') {
         const radius = 2 + p * 10;
-        const alpha = (1 - p) * 0.65;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = hexToRgba(ripple.color, alpha);
+        ctx.globalAlpha = (1 - p) * 0.65;
         ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(px, py, radius, 0, TWO_PI);
         ctx.stroke();
       } else {
-        // Double concentric impact rings
-        for (let ring = 0; ring < 2; ring++) {
+        const rings = doubleRipple ? 2 : 1;
+        for (let ring = 0; ring < rings; ring++) {
           const rp = p - ring * 0.22;
           if (rp <= 0 || rp >= 1) {
             continue;
           }
           const radius = 3 + rp * 22;
-          const alpha = (1 - rp) * (ring === 0 ? 0.85 : 0.55);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-          ctx.strokeStyle = hexToRgba(ripple.color, alpha);
+          ctx.globalAlpha = (1 - rp) * (ring === 0 ? 0.85 : 0.55);
           ctx.lineWidth = ring === 0 ? 1.6 : 1.1;
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, TWO_PI);
           ctx.stroke();
         }
       }
     }
+    ctx.globalAlpha = 1;
   }
 
-  private drawArcs(ctx: CanvasRenderingContext2D, now: number): void {
-    for (const arc of this.scene.arcs) {
+  private drawArcs(ctx: CanvasRenderingContext2D, now: number, mode: MapMode): void {
+    ctx.lineCap = 'round';
+    for (let i = 0; i < this.scene.arcs.length; i++) {
+      const arc = this.scene.arcs[i];
       if (arc.isDomestic) {
-        this.drawDomesticPing(ctx, arc, now);
-        continue;
-      }
-      if (this.controls.mode === '2d') {
+        this.drawDomesticPing(ctx, arc, now, mode);
+      } else if (mode === '2d') {
         this.draw2DArc(ctx, arc, now);
       } else {
         this.draw3DArc(ctx, arc, now);
       }
     }
+    ctx.globalAlpha = 1;
   }
 
-  private drawDomesticPing(ctx: CanvasRenderingContext2D, arc: ArcItem, now: number): void {
-    const center = this.projectPoint(arc.src.coords, 1);
-    if (!center.visible) {
-      return;
-    }
-
+  private drawDomesticPing(
+    ctx: CanvasRenderingContext2D,
+    arc: ArcItem,
+    now: number,
+    mode: MapMode,
+  ): void {
     const age = now - arc.createdAt;
     const headT = Math.min(1, age / arc.flightMs);
+    if (headT <= 0) {
+      return;
+    }
     const fadeAlpha = age > arc.flightMs ? Math.max(0, 1 - (age - arc.flightMs) / arc.fadeMs) : 1;
     if (fadeAlpha <= 0) {
       return;
     }
 
+    let cx = 0;
+    let cy = 0;
     let upX = 0;
     let upY = -1;
     let rightX = 1;
     let rightY = 0;
 
-    if (this.controls.mode === '3d') {
-      const lifted = this.projectPoint(arc.src.coords, 1.14);
-      const nx = lifted.x - center.x;
-      const ny = lifted.y - center.y;
-      const nLen = Math.hypot(nx, ny);
-      if (nLen > 4) {
-        upX = nx / nLen;
-        upY = ny / nLen;
+    if (mode === '2d') {
+      const pt = this.get2DCountryPoint(arc.src.code, arc.src.coords);
+      if (!pt) {
+        return;
+      }
+      cx = pt[0];
+      cy = pt[1];
+    } else {
+      const [ux, uy, uz] = arc.srcUnit;
+      const rz = this.m20 * ux + this.m21 * uy + this.m22 * uz;
+      if (rz < -0.02) {
+        return;
+      }
+      const rx = this.m00 * ux + this.m01 * uy + this.m02 * uz;
+      const ry = this.m10 * ux + this.m11 * uy + this.m12 * uz;
+      cx = this.globeCx + this.globeR * rx;
+      cy = this.globeCy - this.globeR * ry;
+
+      const radialLen = Math.hypot(rx, ry);
+      if (0.14 * this.globeR * radialLen > 4 && radialLen > 1e-6) {
+        upX = rx / radialLen;
+        upY = -ry / radialLen;
         rightX = -upY;
         rightY = upX;
       }
     }
 
-    const scale = this.controls.mode === '3d' ? 0.85 : 1;
+    const scale = mode === '3d' ? 0.85 : 1;
     const w = arc.domesticWidth * scale * arc.domesticDir;
     const h = arc.domesticHeight * scale;
 
-    const p0x = center.x;
-    const p0y = center.y;
-    const p1x = center.x + rightX * w + upX * h;
-    const p1y = center.y + rightY * w + upY * h;
-    const p2x = center.x - rightX * w + upX * h;
-    const p2y = center.y - rightY * w + upY * h;
-    const p3x = center.x;
-    const p3y = center.y;
+    const p0x = cx;
+    const p0y = cy;
+    const p1x = cx + rightX * w + upX * h;
+    const p1y = cy + rightY * w + upY * h;
+    const p2x = cx - rightX * w + upX * h;
+    const p2y = cy - rightY * w + upY * h;
+    const p3x = cx;
+    const p3y = cy;
 
-    const steps = 36;
-    const points: Array<{ x: number; y: number; t: number }> = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = (i / steps) * headT;
+    const sx = this.scratchX;
+    const sy = this.scratchY;
+    for (let i = 0; i <= DOMESTIC_STEPS; i++) {
+      const t = (i / DOMESTIC_STEPS) * headT;
       const u = 1 - t;
       const u2 = u * u;
       const t2 = t * t;
@@ -396,245 +795,420 @@ export class MapRenderer {
       const b2 = 3 * u * t2;
       const b3 = t2 * t;
 
-      points.push({
-        x: b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x,
-        y: b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y,
-        t,
-      });
+      sx[i] = b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x;
+      sy[i] = b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y;
     }
 
+    ctx.strokeStyle = arc.color;
+    ctx.globalAlpha = 0.28 * fadeAlpha;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(sx[0], sy[0]);
+    for (let i = 1; i <= DOMESTIC_STEPS; i++) {
+      ctx.lineTo(sx[i], sy[i]);
+    }
+    ctx.stroke();
+
     const tailStart = Math.max(0, headT - 0.42);
-    this.strokeSimpleTrail(ctx, points, 0, headT, hexToRgba(arc.color, 0.28 * fadeAlpha), 1.2);
-    this.strokeSimpleTrail(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.94 * fadeAlpha), 2.3);
+    const tailPos = (tailStart / headT) * DOMESTIC_STEPS;
+    const tailIdx = Math.min(DOMESTIC_STEPS - 1, Math.floor(tailPos));
+    const tailFrac = tailPos - tailIdx;
+    const tx = sx[tailIdx] + (sx[tailIdx + 1] - sx[tailIdx]) * tailFrac;
+    const ty = sy[tailIdx] + (sy[tailIdx + 1] - sy[tailIdx]) * tailFrac;
+
+    ctx.globalAlpha = 0.94 * fadeAlpha;
+    ctx.lineWidth = 2.3;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    for (let i = tailIdx + 1; i <= DOMESTIC_STEPS; i++) {
+      ctx.lineTo(sx[i], sy[i]);
+    }
+    ctx.stroke();
 
     if (age <= arc.flightMs) {
-      const head = points[points.length - 1];
-      if (head) {
-        this.drawGlowDot(ctx, head.x, head.y, arc.color, fadeAlpha);
-      }
+      this.drawGlowSprite(ctx, sx[DOMESTIC_STEPS], sy[DOMESTIC_STEPS], arc.color, fadeAlpha);
     }
   }
 
-  private strokeSimpleTrail(
-    ctx: CanvasRenderingContext2D,
-    points: Array<{ x: number; y: number; t: number }>,
-    minT: number,
-    maxT: number,
-    strokeStyle: string,
-    lineWidth: number,
-  ): void {
-    ctx.beginPath();
-    let penDown = false;
-    for (const pt of points) {
-      if (pt.t < minT || pt.t > maxT) {
-        penDown = false;
-        continue;
-      }
-      if (!penDown) {
-        ctx.moveTo(pt.x, pt.y);
-        penDown = true;
+  private ensure2DArcPoints(arc: ArcItem): Float32Array | null {
+    if (!arc.arcLonLat) {
+      return null;
+    }
+    if (arc.points2D && arc.points2DVersion === this.proj2DVersion) {
+      return arc.points2D;
+    }
+    const pts = arc.points2D ?? new Float32Array((ARC_STEPS + 1) * 2);
+    const ll = arc.arcLonLat;
+    for (let i = 0; i <= ARC_STEPS; i++) {
+      const t = i / ARC_STEPS;
+      const projected = this.proj2D([ll[i * 2], ll[i * 2 + 1]]);
+      const i2 = i * 2;
+      if (!projected) {
+        pts[i2] = NaN;
+        pts[i2 + 1] = NaN;
       } else {
-        ctx.lineTo(pt.x, pt.y);
+        pts[i2] = projected[0];
+        pts[i2 + 1] = projected[1] - Math.sin(Math.PI * t) * 14;
       }
     }
-    ctx.strokeStyle = strokeStyle;
-    ctx.lineWidth = lineWidth;
-    ctx.lineCap = 'round';
-    ctx.stroke();
+    arc.points2D = pts;
+    arc.points2DVersion = this.proj2DVersion;
+    return pts;
   }
 
   private draw2DArc(ctx: CanvasRenderingContext2D, arc: ArcItem, now: number): void {
     const age = now - arc.createdAt;
     const headT = Math.min(1, age / arc.flightMs);
+    if (headT <= 0) {
+      return;
+    }
     const fadeAlpha = age > arc.flightMs ? Math.max(0, 1 - (age - arc.flightMs) / arc.fadeMs) : 1;
     if (fadeAlpha <= 0) {
       return;
     }
 
-    const interp = geoInterpolate(arc.src.coords, arc.dst.coords);
-    const points: Array<{ x: number; y: number; t: number } | null> = [];
-
-    for (let i = 0; i <= ARC_STEPS; i++) {
-      const t = (i / ARC_STEPS) * headT;
-      const coords = interp(t);
-      const projected = this.proj2D(coords);
-      if (!projected) {
-        points.push(null);
-        continue;
-      }
-      const lift = Math.sin(Math.PI * t) * 14;
-      points.push({ x: projected[0], y: projected[1] - lift, t });
+    const pts = this.ensure2DArcPoints(arc);
+    if (!pts) {
+      return;
     }
 
-    const tailStart = Math.max(0, headT - 0.36);
+    const jumpThreshold = this.width * 0.35;
+    const jumpThresholdSq = jumpThreshold * jumpThreshold;
+
+    const headPos = headT * ARC_STEPS;
+    const headIdx = Math.min(ARC_STEPS - 1, Math.floor(headPos));
+    const headFrac = headPos - headIdx;
+    const hx0 = pts[headIdx * 2];
+    const hy0 = pts[headIdx * 2 + 1];
+    const hx1 = pts[(headIdx + 1) * 2];
+    const hy1 = pts[(headIdx + 1) * 2 + 1];
+
+    let headX = NaN;
+    let headY = NaN;
+    if (!Number.isNaN(hx0) && !Number.isNaN(hx1)) {
+      const dx = hx1 - hx0;
+      const dy = hy1 - hy0;
+      if (dx * dx + dy * dy <= jumpThresholdSq) {
+        headX = hx0 + dx * headFrac;
+        headY = hy0 + dy * headFrac;
+      } else {
+        headX = hx1;
+        headY = hy1;
+      }
+    } else if (!Number.isNaN(hx0)) {
+      headX = hx0;
+      headY = hy0;
+    }
+
+    ctx.strokeStyle = arc.color;
 
     // Faint full path from origin to head
-    this.stroke2DSegments(ctx, points, 0, headT, hexToRgba(arc.color, 0.24 * fadeAlpha), 1.1);
+    ctx.globalAlpha = 0.24 * fadeAlpha;
+    ctx.lineWidth = 1.1;
+    this.stroke2DSlice(ctx, pts, 0, headIdx, NaN, NaN, headX, headY, jumpThresholdSq);
 
     // Luminous comet trail
-    this.stroke2DSegments(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.88 * fadeAlpha), 2.2);
+    const tailStart = Math.max(0, headT - 0.36);
+    const tailPos = tailStart * ARC_STEPS;
+    const tailIdx = Math.min(ARC_STEPS - 1, Math.floor(tailPos));
+    const tailFrac = tailPos - tailIdx;
+    const tx0 = pts[tailIdx * 2];
+    const ty0 = pts[tailIdx * 2 + 1];
+    const tx1 = pts[(tailIdx + 1) * 2];
+    const ty1 = pts[(tailIdx + 1) * 2 + 1];
 
-    // Glowing comet head while in flight
-    if (age <= arc.flightMs) {
-      const last = points[points.length - 1];
-      if (last) {
-        this.drawGlowDot(ctx, last.x, last.y, arc.color, fadeAlpha);
+    let tailX = NaN;
+    let tailY = NaN;
+    if (!Number.isNaN(tx0) && !Number.isNaN(tx1)) {
+      const dx = tx1 - tx0;
+      const dy = ty1 - ty0;
+      if (dx * dx + dy * dy <= jumpThresholdSq) {
+        tailX = tx0 + dx * tailFrac;
+        tailY = ty0 + dy * tailFrac;
+      } else {
+        tailX = tx1;
+        tailY = ty1;
       }
+    }
+
+    ctx.globalAlpha = 0.88 * fadeAlpha;
+    ctx.lineWidth = 2.2;
+    this.stroke2DSlice(ctx, pts, tailIdx + 1, headIdx, tailX, tailY, headX, headY, jumpThresholdSq);
+
+    if (age <= arc.flightMs && !Number.isNaN(headX)) {
+      this.drawGlowSprite(ctx, headX, headY, arc.color, fadeAlpha);
     }
   }
 
-  private stroke2DSegments(
+  private stroke2DSlice(
     ctx: CanvasRenderingContext2D,
-    points: Array<{ x: number; y: number; t: number } | null>,
-    minT: number,
-    maxT: number,
-    strokeStyle: string,
-    lineWidth: number,
+    pts: Float32Array,
+    firstSampleIdx: number,
+    lastSampleIdx: number,
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    jumpThresholdSq: number,
   ): void {
     ctx.beginPath();
     let penDown = false;
     let prevX = 0;
     let prevY = 0;
-    const jumpThreshold = this.width * 0.35;
 
-    for (const pt of points) {
-      if (!pt || pt.t < minT || pt.t > maxT) {
+    if (!Number.isNaN(startX)) {
+      ctx.moveTo(startX, startY);
+      penDown = true;
+      prevX = startX;
+      prevY = startY;
+    }
+
+    for (let i = firstSampleIdx; i <= lastSampleIdx; i++) {
+      const x = pts[i * 2];
+      const y = pts[i * 2 + 1];
+      if (Number.isNaN(x)) {
         penDown = false;
         continue;
       }
-      if (!penDown || Math.hypot(pt.x - prevX, pt.y - prevY) > jumpThreshold) {
-        ctx.moveTo(pt.x, pt.y);
+      if (!penDown) {
+        ctx.moveTo(x, y);
         penDown = true;
       } else {
-        ctx.lineTo(pt.x, pt.y);
+        const dx = x - prevX;
+        const dy = y - prevY;
+        if (dx * dx + dy * dy > jumpThresholdSq) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
       }
-      prevX = pt.x;
-      prevY = pt.y;
+      prevX = x;
+      prevY = y;
     }
 
-    ctx.strokeStyle = strokeStyle;
-    ctx.lineWidth = lineWidth;
-    ctx.lineCap = 'round';
+    if (!Number.isNaN(endX)) {
+      if (!penDown) {
+        ctx.moveTo(endX, endY);
+      } else {
+        const dx = endX - prevX;
+        const dy = endY - prevY;
+        if (dx * dx + dy * dy > jumpThresholdSq) {
+          ctx.moveTo(endX, endY);
+        } else {
+          ctx.lineTo(endX, endY);
+        }
+      }
+    }
+
     ctx.stroke();
   }
 
   private draw3DArc(ctx: CanvasRenderingContext2D, arc: ArcItem, now: number): void {
+    const arc3D = arc.arc3D;
+    if (!arc3D) {
+      return;
+    }
+
     const age = now - arc.createdAt;
     const headT = Math.min(1, age / arc.flightMs);
+    if (headT <= 0) {
+      return;
+    }
     const fadeAlpha = age > arc.flightMs ? Math.max(0, 1 - (age - arc.flightMs) / arc.fadeMs) : 1;
     if (fadeAlpha <= 0) {
       return;
     }
 
-    const interp = geoInterpolate(arc.src.coords, arc.dst.coords);
-    const angularDist = geoDistance(arc.src.coords, arc.dst.coords);
-    const maxLift = Math.min(0.28, 0.05 + angularDist * 0.095);
+    const headPos = headT * ARC_STEPS;
+    const headIdx = Math.min(ARC_STEPS - 1, Math.floor(headPos));
+    const headFrac = headPos - headIdx;
+    const maxSample = Math.min(ARC_STEPS, headIdx + 1);
 
-    const points: Array<ProjectedPoint & { t: number }> = [];
-    for (let i = 0; i <= ARC_STEPS; i++) {
-      const t = (i / ARC_STEPS) * headT;
-      const coords = interp(t);
-      const altitude = 1 + Math.sin(Math.PI * t) * maxLift;
-      const proj = this.projectPoint(coords, altitude);
-      points.push({ ...proj, t });
+    const sx = this.scratchX;
+    const sy = this.scratchY;
+    const svis = this.scratchVis;
+
+    const m00 = this.m00;
+    const m01 = this.m01;
+    const m02 = this.m02;
+    const m10 = this.m10;
+    const m11 = this.m11;
+    const m12 = this.m12;
+    const m20 = this.m20;
+    const m21 = this.m21;
+    const m22 = this.m22;
+    const cx = this.globeCx;
+    const cy = this.globeCy;
+    const r = this.globeR;
+
+    for (let i = 0; i <= maxSample; i++) {
+      const i3 = i * 3;
+      const px = arc3D[i3];
+      const py = arc3D[i3 + 1];
+      const pz = arc3D[i3 + 2];
+
+      const rx = m00 * px + m01 * py + m02 * pz;
+      const ry = m10 * px + m11 * py + m12 * pz;
+      const rz = m20 * px + m21 * py + m22 * pz;
+
+      sx[i] = cx + r * rx;
+      sy[i] = cy - r * ry;
+      svis[i] = rz >= -0.02 || rx * rx + ry * ry >= 0.990025 ? 1 : 0;
     }
 
+    const headVis = svis[headIdx] && svis[headIdx + 1];
+    const headX = headVis ? sx[headIdx] + (sx[headIdx + 1] - sx[headIdx]) * headFrac : 0;
+    const headY = headVis ? sy[headIdx] + (sy[headIdx + 1] - sy[headIdx]) * headFrac : 0;
+
+    ctx.strokeStyle = arc.color;
+
+    // Faint full path from origin to head
+    ctx.globalAlpha = 0.24 * fadeAlpha;
+    ctx.lineWidth = 1.15;
+    this.stroke3DSlice(ctx, sx, sy, svis, 0, headIdx, false, 0, 0, headVis === 1, headX, headY);
+
+    // Luminous comet trail
     const tailStart = Math.max(0, headT - 0.36);
+    const tailPos = tailStart * ARC_STEPS;
+    const tailIdx = Math.min(ARC_STEPS - 1, Math.floor(tailPos));
+    const tailFrac = tailPos - tailIdx;
+    const tailVis = svis[tailIdx] && svis[tailIdx + 1];
+    const tailX = tailVis ? sx[tailIdx] + (sx[tailIdx + 1] - sx[tailIdx]) * tailFrac : 0;
+    const tailY = tailVis ? sy[tailIdx] + (sy[tailIdx + 1] - sy[tailIdx]) * tailFrac : 0;
 
-    this.stroke3DSegments(ctx, points, 0, headT, hexToRgba(arc.color, 0.24 * fadeAlpha), 1.15);
-    this.stroke3DSegments(ctx, points, tailStart, headT, hexToRgba(arc.color, 0.9 * fadeAlpha), 2.3);
+    ctx.globalAlpha = 0.9 * fadeAlpha;
+    ctx.lineWidth = 2.3;
+    this.stroke3DSlice(
+      ctx,
+      sx,
+      sy,
+      svis,
+      tailIdx + 1,
+      headIdx,
+      tailVis === 1,
+      tailX,
+      tailY,
+      headVis === 1,
+      headX,
+      headY,
+    );
 
-    if (age <= arc.flightMs) {
-      const head = points[points.length - 1];
-      if (head && head.visible) {
-        this.drawGlowDot(ctx, head.x, head.y, arc.color, fadeAlpha);
-      }
+    if (age <= arc.flightMs && headVis) {
+      this.drawGlowSprite(ctx, headX, headY, arc.color, fadeAlpha);
     }
   }
 
-  private stroke3DSegments(
+  private stroke3DSlice(
     ctx: CanvasRenderingContext2D,
-    points: Array<ProjectedPoint & { t: number }>,
-    minT: number,
-    maxT: number,
-    strokeStyle: string,
-    lineWidth: number,
+    sx: Float32Array,
+    sy: Float32Array,
+    svis: Uint8Array,
+    firstSampleIdx: number,
+    lastSampleIdx: number,
+    hasStart: boolean,
+    startX: number,
+    startY: number,
+    hasEnd: boolean,
+    endX: number,
+    endY: number,
   ): void {
     ctx.beginPath();
     let penDown = false;
-    for (const pt of points) {
-      if (!pt.visible || pt.t < minT || pt.t > maxT) {
+
+    if (hasStart) {
+      ctx.moveTo(startX, startY);
+      penDown = true;
+    }
+
+    for (let i = firstSampleIdx; i <= lastSampleIdx; i++) {
+      if (!svis[i]) {
         penDown = false;
         continue;
       }
       if (!penDown) {
-        ctx.moveTo(pt.x, pt.y);
+        ctx.moveTo(sx[i], sy[i]);
         penDown = true;
       } else {
-        ctx.lineTo(pt.x, pt.y);
+        ctx.lineTo(sx[i], sy[i]);
       }
     }
-    ctx.strokeStyle = strokeStyle;
-    ctx.lineWidth = lineWidth;
-    ctx.lineCap = 'round';
+
+    if (hasEnd) {
+      if (!penDown) {
+        ctx.moveTo(endX, endY);
+      } else {
+        ctx.lineTo(endX, endY);
+      }
+    }
+
     ctx.stroke();
   }
 
-  private drawGlowDot(
+  private drawGlowSprite(
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
     color: string,
     alpha: number,
   ): void {
-    ctx.beginPath();
-    ctx.arc(x, y, 7, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(color, 0.25 * alpha);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(x, y, 3.6, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(color, 0.65 * alpha);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(x, y, 1.9, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(236, 254, 255, ${alpha.toFixed(3)})`;
-    ctx.fill();
+    const sprite = color === COLOR_L7 ? this.spriteL7 : this.spriteL3;
+    const half = SPRITE_LOGICAL_SIZE * 0.5;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sprite, x - half, y - half, SPRITE_LOGICAL_SIZE, SPRITE_LOGICAL_SIZE);
   }
 
-  private drawLabels(ctx: CanvasRenderingContext2D, now: number): void {
+  private drawLabels(ctx: CanvasRenderingContext2D, now: number, mode: MapMode): void {
     if (this.scene.labels.length === 0) {
       return;
     }
 
     ctx.font = '500 11px ui-sans-serif, system-ui, -apple-system, sans-serif';
     ctx.textBaseline = 'middle';
+    ctx.lineWidth = 0.8;
 
-    const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    this.placedBoxes.length = 0;
     let drawn = 0;
 
     // Render newest labels first so recent endpoints win screen space.
     for (let i = this.scene.labels.length - 1; i >= 0 && drawn < MAX_VISIBLE_LABELS; i--) {
       const label = this.scene.labels[i];
-      const pt = this.projectPoint(label.coords, 1);
-      if (!pt.visible) {
-        continue;
-      }
-
       const age = now - label.createdAt;
       const p = age / label.durationMs;
       if (p < 0 || p > 1) {
         continue;
       }
-      const alpha = p < 0.15 ? p / 0.15 : p > 0.7 ? (1 - p) / 0.3 : 1;
 
-      const text = label.name;
-      const metrics = ctx.measureText(text);
-      const boxW = metrics.width + 12;
+      let px = 0;
+      let py = 0;
+      if (mode === '2d') {
+        const pt = this.get2DCountryPoint(label.code, label.coords);
+        if (!pt) {
+          continue;
+        }
+        px = pt[0];
+        py = pt[1];
+      } else {
+        const [ux, uy, uz] = label.unit;
+        const rz = this.m20 * ux + this.m21 * uy + this.m22 * uz;
+        if (rz < -0.02) {
+          continue;
+        }
+        const rx = this.m00 * ux + this.m01 * uy + this.m02 * uz;
+        const ry = this.m10 * ux + this.m11 * uy + this.m12 * uz;
+        px = this.globeCx + this.globeR * rx;
+        py = this.globeCy - this.globeR * ry;
+      }
+
+      let textW = this.labelWidthCache.get(label.name);
+      if (textW === undefined) {
+        textW = ctx.measureText(label.name).width;
+        this.labelWidthCache.set(label.name, textW);
+      }
+
+      const boxW = textW + 12;
       const boxH = 18;
-      const x1 = pt.x + 8;
-      const y1 = pt.y - boxH / 2;
+      const x1 = px + 8;
+      const y1 = py - boxH / 2;
       const x2 = x1 + boxW;
       const y2 = y1 + boxH;
 
@@ -642,54 +1216,69 @@ export class MapRenderer {
         continue;
       }
 
-      const collides = placedBoxes.some(
-        (b) => !(x2 + 6 < b.x1 || x1 - 6 > b.x2 || y2 + 4 < b.y1 || y1 - 4 > b.y2),
-      );
+      let collides = false;
+      for (let j = 0; j < this.placedBoxes.length; j++) {
+        const b = this.placedBoxes[j];
+        if (!(x2 + 6 < b.x1 || x1 - 6 > b.x2 || y2 + 4 < b.y1 || y1 - 4 > b.y2)) {
+          collides = true;
+          break;
+        }
+      }
       if (collides) {
         continue;
       }
 
-      placedBoxes.push({ x1, y1, x2, y2 });
-      drawn += 1;
+      this.placedBoxes.push({ x1, y1, x2, y2 });
+      drawn++;
 
-      ctx.fillStyle = `rgba(4, 12, 22, ${(0.65 * alpha).toFixed(3)})`;
-      ctx.strokeStyle = hexToRgba(label.color, 0.35 * alpha);
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.roundRect(x1, y1, boxW, boxH, 4);
+      const alpha = p < 0.15 ? p / 0.15 : p > 0.7 ? (1 - p) / 0.3 : 1;
+
+      roundedRectPath(ctx, x1, y1, boxW, boxH, 4);
+      ctx.fillStyle = 'rgba(4, 12, 22, 0.72)';
+      ctx.globalAlpha = alpha;
       ctx.fill();
+
+      ctx.strokeStyle = label.color;
+      ctx.globalAlpha = 0.35 * alpha;
       ctx.stroke();
 
-      ctx.fillStyle = `rgba(226, 245, 248, ${(0.9 * alpha).toFixed(3)})`;
-      ctx.fillText(text, x1 + 6, pt.y + 0.5);
+      ctx.fillStyle = '#e2f5f8';
+      ctx.globalAlpha = 0.9 * alpha;
+      ctx.fillText(label.name, x1 + 6, py + 0.5);
     }
+    ctx.globalAlpha = 1;
   }
 
-  private projectPoint(coords: [number, number], altitude: number): ProjectedPoint {
-    if (this.controls.mode === '2d') {
-      const p = this.proj2D(coords);
-      if (!p) {
-        return { x: 0, y: 0, visible: false };
-      }
-      return { x: p[0], y: p[1], visible: true };
+  private get2DCountryPoint(code: string, coords: [number, number]): [number, number] | null {
+    let pt = this.proj2DCache.get(code);
+    if (pt === undefined) {
+      pt = this.proj2D(coords);
+      this.proj2DCache.set(code, pt);
     }
+    return pt;
+  }
 
-    const rotated = geoRotation(this.proj3D.rotate())(coords);
-    const lambda = rotated[0] * DEG2RAD;
-    const phi = rotated[1] * DEG2RAD;
-    const cosPhi = Math.cos(phi);
-    const x3d = cosPhi * Math.sin(lambda);
-    const y3d = Math.sin(phi);
-    const z3d = cosPhi * Math.cos(lambda);
+  private updateRotationMatrix(rot: [number, number, number]): void {
+    const l = rot[0] * DEG2RAD;
+    const p = rot[1] * DEG2RAD;
+    const g = (rot[2] || 0) * DEG2RAD;
+    const cl = Math.cos(l);
+    const sl = Math.sin(l);
+    const cp = Math.cos(p);
+    const sp = Math.sin(p);
+    const cg = Math.cos(g);
+    const sg = Math.sin(g);
 
-    const visible = z3d >= -0.02 || (altitude > 1 && Math.hypot(x3d, y3d) * altitude >= 0.995);
-    const [cx, cy] = this.proj3D.translate();
-    const r = this.proj3D.scale();
+    this.m00 = cl * cg + sl * sp * sg;
+    this.m01 = -cp * sg;
+    this.m02 = sl * cg - cl * sp * sg;
 
-    return {
-      x: cx + r * altitude * x3d,
-      y: cy - r * altitude * y3d,
-      visible,
-    };
+    this.m10 = cl * sg - sl * sp * cg;
+    this.m11 = cp * cg;
+    this.m12 = sl * sg + cl * sp * cg;
+
+    this.m20 = -sl * cp;
+    this.m21 = -sp;
+    this.m22 = cl * cp;
   }
 }

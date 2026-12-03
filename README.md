@@ -49,6 +49,8 @@ For wallboard monitors or kiosk browsers, you can control the initial view via q
 - `?cycle=0` / `?cycle=30` — Disable periodic 2D ↔ 3D view cycling, or set the interval in seconds (default `30`, minimum `5`; also toggleable via the top-right **AUTO** button).
 - `?ticker=0` — Hide the bottom-left `Source → Destination` ticker.
 - `?key=0` — Hide the bottom-right colour key.
+- `?perf=low` / `?perf=high` — Force ultra-light (`720p`, 24 FPS, fewer concurrent arcs) or full-quality rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
+- `?fps=30` — Cap the render frame rate (`10`–`60`) to reduce CPU load on low-power SOC TV screens or kiosk displays.
 
 ## Configuration
 

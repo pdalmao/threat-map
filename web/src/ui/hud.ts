@@ -1,6 +1,21 @@
+import type { AttackKind } from '../map/arcs';
 import type { MapMode } from '../map/controls';
 
 const MAX_TICKER_ITEMS = 6;
+const TICKER_THROTTLE_MS = 200;
+
+interface TickerSlot {
+  li: HTMLLIElement;
+  dot: HTMLSpanElement;
+  srcSpan: HTMLSpanElement;
+  dstSpan: HTMLSpanElement;
+}
+
+interface TickerEntry {
+  srcName: string;
+  dstName: string;
+  kind: AttackKind;
+}
 
 export class HudController {
   private btn2D: HTMLButtonElement;
@@ -10,6 +25,11 @@ export class HudController {
   private tickerList: HTMLElement;
   private legendBox: HTMLElement;
   private tickerEnabled: boolean;
+
+  private slots: TickerSlot[] = [];
+  private entries: TickerEntry[] = [];
+  private lastFlushAt = 0;
+  private flushTimer: number | null = null;
 
   constructor(
     initialMode: MapMode,
@@ -29,6 +49,8 @@ export class HudController {
 
     if (!this.tickerEnabled) {
       this.tickerBox.classList.add('hidden');
+    } else {
+      this.initTickerPool();
     }
     if (!legendEnabled) {
       this.legendBox.classList.add('hidden');
@@ -55,36 +77,69 @@ export class HudController {
     this.btnAuto.setAttribute('aria-pressed', String(enabled));
   }
 
-  pushTicker(srcName: string, dstName: string, color: string): void {
+  pushTicker(srcName: string, dstName: string, kind: AttackKind): void {
     if (!this.tickerEnabled) {
       return;
     }
 
-    const li = document.createElement('li');
-    li.className = 'ticker-item';
+    this.entries.unshift({ srcName, dstName, kind });
+    if (this.entries.length > MAX_TICKER_ITEMS) {
+      this.entries.length = MAX_TICKER_ITEMS;
+    }
 
-    const dot = document.createElement('span');
-    dot.className = 'ticker-dot';
-    dot.style.backgroundColor = color;
-    dot.style.boxShadow = `0 0 6px ${color}`;
+    const now = performance.now();
+    const elapsed = now - this.lastFlushAt;
+    if (elapsed >= TICKER_THROTTLE_MS && this.flushTimer === null) {
+      this.flush();
+    } else if (this.flushTimer === null) {
+      this.flushTimer = window.setTimeout(() => {
+        this.flushTimer = null;
+        this.flush();
+      }, Math.max(0, TICKER_THROTTLE_MS - elapsed));
+    }
+  }
 
-    const srcSpan = document.createElement('span');
-    srcSpan.className = 'ticker-src';
-    srcSpan.textContent = srcName;
+  /** Pre-allocate fixed ticker slots once to avoid per-event DOM churn. */
+  private initTickerPool(): void {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < MAX_TICKER_ITEMS; i++) {
+      const li = document.createElement('li');
+      li.className = 'ticker-item';
+      li.style.display = 'none';
 
-    const arrow = document.createElement('span');
-    arrow.className = 'ticker-arrow';
-    arrow.textContent = '→';
+      const dot = document.createElement('span');
+      dot.className = 'ticker-dot ticker-dot-l3';
 
-    const dstSpan = document.createElement('span');
-    dstSpan.className = 'ticker-dst';
-    dstSpan.textContent = dstName;
+      const srcSpan = document.createElement('span');
+      srcSpan.className = 'ticker-src';
 
-    li.append(dot, srcSpan, arrow, dstSpan);
-    this.tickerList.prepend(li);
+      const arrow = document.createElement('span');
+      arrow.className = 'ticker-arrow';
+      arrow.textContent = '→';
 
-    while (this.tickerList.children.length > MAX_TICKER_ITEMS) {
-      this.tickerList.lastElementChild?.remove();
+      const dstSpan = document.createElement('span');
+      dstSpan.className = 'ticker-dst';
+
+      li.append(dot, srcSpan, arrow, dstSpan);
+      frag.appendChild(li);
+      this.slots.push({ li, dot, srcSpan, dstSpan });
+    }
+    this.tickerList.appendChild(frag);
+  }
+
+  private flush(): void {
+    this.lastFlushAt = performance.now();
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      const entry = this.entries[i];
+      if (!entry) {
+        slot.li.style.display = 'none';
+        continue;
+      }
+      slot.dot.className = entry.kind === 'l7' ? 'ticker-dot ticker-dot-l7' : 'ticker-dot ticker-dot-l3';
+      slot.srcSpan.textContent = entry.srcName;
+      slot.dstSpan.textContent = entry.dstName;
+      slot.li.style.display = '';
     }
   }
 }
