@@ -76,6 +76,8 @@ const TWO_PI = Math.PI * 2;
 const MAX_VISIBLE_LABELS = 5;
 const SPRITE_LOGICAL_SIZE = 18;
 const BULB_SPRITE_LOGICAL_SIZE = 16;
+const SLEIGH_W = 34;
+const SLEIGH_H = 20;
 const DOMESTIC_STEPS = 20;
 const MAX_DIRTY_RECTS = 260;
 const MAX_SNOW_FLAKES = 65;
@@ -143,6 +145,168 @@ function buildGlowSprite(
   sctx.fill();
 }
 
+function buildSleighSprite(
+  canvas: HTMLCanvasElement,
+  sleighColor: string,
+  auraRgb: string,
+  scale: number,
+  flipX: boolean,
+): void {
+  const pxW = Math.max(SLEIGH_W, Math.ceil(SLEIGH_W * scale));
+  const pxH = Math.max(SLEIGH_H, Math.ceil(SLEIGH_H * scale));
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
+  const sctx = canvas.getContext('2d');
+  if (!sctx) {
+    return;
+  }
+  sctx.setTransform(pxW / SLEIGH_W, 0, 0, pxH / SLEIGH_H, 0, 0);
+  sctx.clearRect(0, 0, SLEIGH_W, SLEIGH_H);
+  if (flipX) {
+    sctx.translate(SLEIGH_W, 0);
+    sctx.scale(-1, 1);
+  }
+
+  // Subtle festive aura so L3 (red) vs L7 (green) reads clearly in flight.
+  const aura = sctx.createRadialGradient(16, 11, 1, 16, 11, 12);
+  aura.addColorStop(0, `rgba(${auraRgb}, 0.36)`);
+  aura.addColorStop(1, `rgba(${auraRgb}, 0)`);
+  sctx.fillStyle = aura;
+  sctx.beginPath();
+  sctx.arc(16, 11, 12, 0, TWO_PI);
+  sctx.fill();
+
+  // Gold sleigh runner & struts
+  sctx.strokeStyle = '#fbbf24';
+  sctx.lineWidth = 1.2;
+  sctx.lineCap = 'round';
+  sctx.beginPath();
+  sctx.moveTo(3.5, 17);
+  sctx.lineTo(17.5, 16.5);
+  sctx.quadraticCurveTo(20.5, 16.2, 20.5, 13.8);
+  sctx.moveTo(7, 16.9);
+  sctx.lineTo(7, 14.5);
+  sctx.moveTo(14, 16.6);
+  sctx.lineTo(14, 14.5);
+  sctx.stroke();
+
+  // Tiny gift sack at the back
+  sctx.fillStyle = '#b45309';
+  sctx.beginPath();
+  sctx.arc(6.2, 10, 2.3, 0, TWO_PI);
+  sctx.fill();
+
+  // Sleigh body
+  sctx.fillStyle = sleighColor;
+  sctx.beginPath();
+  sctx.moveTo(4, 11.2);
+  sctx.lineTo(8.5, 11.8);
+  sctx.lineTo(13, 11.5);
+  sctx.lineTo(17.8, 10.6);
+  sctx.quadraticCurveTo(18.5, 14.8, 15.5, 15);
+  sctx.lineTo(5.5, 15);
+  sctx.quadraticCurveTo(3.8, 14.2, 4, 11.2);
+  sctx.closePath();
+  sctx.fill();
+
+  // Little Santa
+  sctx.fillStyle = '#dc2626';
+  sctx.beginPath();
+  sctx.arc(11.4, 10.6, 2.2, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#fed7aa';
+  sctx.beginPath();
+  sctx.arc(11.6, 7.8, 1.6, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#f8fafc';
+  sctx.beginPath();
+  sctx.arc(12.2, 9.1, 1.5, 0, TWO_PI);
+  sctx.fill();
+
+  // Pointy Santa hat & pom-pom
+  sctx.fillStyle = '#dc2626';
+  sctx.beginPath();
+  sctx.moveTo(9.8, 6.8);
+  sctx.lineTo(13.2, 6.8);
+  sctx.lineTo(8.1, 4.1);
+  sctx.closePath();
+  sctx.fill();
+
+  sctx.strokeStyle = '#f8fafc';
+  sctx.lineWidth = 1.1;
+  sctx.beginPath();
+  sctx.moveTo(9.8, 6.8);
+  sctx.lineTo(13.2, 6.8);
+  sctx.stroke();
+
+  sctx.fillStyle = '#ffffff';
+  sctx.beginPath();
+  sctx.arc(8.1, 4.1, 1.0, 0, TWO_PI);
+  sctx.fill();
+
+  // Reins
+  sctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+  sctx.lineWidth = 0.7;
+  sctx.beginPath();
+  sctx.moveTo(14.5, 10.6);
+  sctx.lineTo(25.2, 10.3);
+  sctx.stroke();
+
+  // Prancing reindeer legs
+  sctx.strokeStyle = '#92400e';
+  sctx.lineWidth = 1.05;
+  sctx.beginPath();
+  sctx.moveTo(23.5, 12.2);
+  sctx.lineTo(21.4, 15.2);
+  sctx.moveTo(24.6, 12.2);
+  sctx.lineTo(24.0, 15.6);
+  sctx.moveTo(27.2, 11.7);
+  sctx.lineTo(30.4, 13.3);
+  sctx.moveTo(26.8, 12.0);
+  sctx.lineTo(28.2, 15.0);
+  sctx.stroke();
+
+  // Reindeer body, neck, head & tail
+  sctx.beginPath();
+  sctx.moveTo(22.2, 11.2);
+  sctx.lineTo(23.3, 12.0);
+  sctx.lineTo(27.4, 11.5);
+  sctx.lineTo(28.8, 8.7);
+  sctx.lineTo(31.0, 8.8);
+  sctx.lineWidth = 2.4;
+  sctx.stroke();
+
+  // Antlers
+  sctx.strokeStyle = '#d97706';
+  sctx.lineWidth = 0.8;
+  sctx.beginPath();
+  sctx.moveTo(28.2, 8.1);
+  sctx.lineTo(27.3, 5.2);
+  sctx.moveTo(27.8, 6.6);
+  sctx.lineTo(29.3, 5.6);
+  sctx.stroke();
+
+  // Glowing Rudolph red nose
+  sctx.fillStyle = 'rgba(255, 34, 68, 0.55)';
+  sctx.beginPath();
+  sctx.arc(31.5, 8.8, 2.4, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#ff2244';
+  sctx.beginPath();
+  sctx.arc(31.5, 8.8, 1.25, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#ffffff';
+  sctx.beginPath();
+  sctx.arc(31.3, 8.5, 0.45, 0, TWO_PI);
+  sctx.fill();
+}
+
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -191,6 +355,8 @@ export class MapRenderer {
 
   private spriteL3: HTMLCanvasElement;
   private spriteL7: HTMLCanvasElement;
+  private spriteL3Left?: HTMLCanvasElement;
+  private spriteL7Left?: HTMLCanvasElement;
   private bulbSprites: HTMLCanvasElement[] = [];
   private spriteScale = 0;
 
@@ -310,6 +476,8 @@ export class MapRenderer {
     this.spriteL3 = document.createElement('canvas');
     this.spriteL7 = document.createElement('canvas');
     if (this.xmas) {
+      this.spriteL3Left = document.createElement('canvas');
+      this.spriteL7Left = document.createElement('canvas');
       for (let i = 0; i < 4; i++) {
         this.bulbSprites.push(document.createElement('canvas'));
       }
@@ -531,8 +699,14 @@ export class MapRenderer {
     if (Math.abs(this.spriteScale - this.renderScale) > 0.01) {
       this.spriteScale = this.renderScale;
       if (this.xmas) {
-        buildGlowSprite(this.spriteL3, '239, 68, 68', this.renderScale);
-        buildGlowSprite(this.spriteL7, '34, 197, 94', this.renderScale);
+        buildSleighSprite(this.spriteL3, '#ef4444', '239, 68, 68', this.renderScale, false);
+        buildSleighSprite(this.spriteL7, '#22c55e', '34, 197, 94', this.renderScale, false);
+        if (this.spriteL3Left) {
+          buildSleighSprite(this.spriteL3Left, '#ef4444', '239, 68, 68', this.renderScale, true);
+        }
+        if (this.spriteL7Left) {
+          buildSleighSprite(this.spriteL7Left, '#22c55e', '34, 197, 94', this.renderScale, true);
+        }
         const bulbRgbs = ['239, 68, 68', '34, 197, 94', '251, 191, 36', '186, 230, 253'];
         for (let i = 0; i < this.bulbSprites.length; i++) {
           buildGlowSprite(
@@ -1296,7 +1470,15 @@ export class MapRenderer {
     ctx.stroke();
 
     if (age <= arc.flightMs) {
-      this.drawGlowSprite(ctx, sx[DOMESTIC_STEPS], sy[DOMESTIC_STEPS], arc.kind, fadeAlpha);
+      const facingLeft = sx[DOMESTIC_STEPS] < sx[DOMESTIC_STEPS - 1];
+      this.drawGlowSprite(
+        ctx,
+        sx[DOMESTIC_STEPS],
+        sy[DOMESTIC_STEPS],
+        arc.kind,
+        fadeAlpha,
+        facingLeft,
+      );
     }
 
     this.markDirty(minX, minY, maxX, maxY);
@@ -1408,7 +1590,15 @@ export class MapRenderer {
     this.stroke2DSlice(ctx, pts, tailIdx + 1, headIdx, tailX, tailY, headX, headY, jumpThresholdSq, false);
 
     if (age <= arc.flightMs && !Number.isNaN(headX)) {
-      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha);
+      let facingLeft = false;
+      const dx = hx1 - hx0;
+      const dy = hy1 - hy0;
+      if (!Number.isNaN(hx0) && !Number.isNaN(hx1) && dx * dx + dy * dy <= jumpThresholdSq) {
+        facingLeft = hx1 < hx0;
+      } else if (headIdx > 0 && !Number.isNaN(pts[(headIdx - 1) * 2])) {
+        facingLeft = headX < pts[(headIdx - 1) * 2];
+      }
+      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha, facingLeft);
     }
   }
 
@@ -1594,7 +1784,8 @@ export class MapRenderer {
     );
 
     if (age <= arc.flightMs && headVis) {
-      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha);
+      const facingLeft = sx[headIdx + 1] < sx[headIdx];
+      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha, facingLeft);
     }
   }
 
@@ -1650,7 +1841,25 @@ export class MapRenderer {
     y: number,
     kind: AttackKind,
     alpha: number,
+    facingLeft = false,
   ): void {
+    if (this.xmas) {
+      const sprite =
+        kind === 'l7'
+          ? facingLeft && this.spriteL7Left
+            ? this.spriteL7Left
+            : this.spriteL7
+          : facingLeft && this.spriteL3Left
+            ? this.spriteL3Left
+            : this.spriteL3;
+      const hw = SLEIGH_W * 0.5;
+      const hh = SLEIGH_H * 0.5;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, x - hw, y - hh, SLEIGH_W, SLEIGH_H);
+      this.markDirty(x - hw, y - hh, x + hw, y + hh, 4);
+      return;
+    }
+
     const sprite = kind === 'l7' ? this.spriteL7 : this.spriteL3;
     const half = SPRITE_LOGICAL_SIZE * 0.5;
     ctx.globalAlpha = alpha;
