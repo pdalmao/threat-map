@@ -76,8 +76,8 @@ const TWO_PI = Math.PI * 2;
 const MAX_VISIBLE_LABELS = 5;
 const SPRITE_LOGICAL_SIZE = 18;
 const BULB_SPRITE_LOGICAL_SIZE = 16;
-const SLEIGH_W = 34;
-const SLEIGH_H = 20;
+const SLEIGH_W = 54;
+const SLEIGH_H = 32;
 const DOMESTIC_STEPS = 20;
 const MAX_DIRTY_RECTS = 260;
 const MAX_SNOW_FLAKES = 65;
@@ -170,140 +170,200 @@ function buildSleighSprite(
   }
 
   // Subtle festive aura so L3 (red) vs L7 (green) reads clearly in flight.
-  const aura = sctx.createRadialGradient(16, 11, 1, 16, 11, 12);
-  aura.addColorStop(0, `rgba(${auraRgb}, 0.36)`);
+  const aura = sctx.createRadialGradient(24, 18, 2, 24, 18, 18);
+  aura.addColorStop(0, `rgba(${auraRgb}, 0.34)`);
   aura.addColorStop(1, `rgba(${auraRgb}, 0)`);
   sctx.fillStyle = aura;
   sctx.beginPath();
-  sctx.arc(16, 11, 12, 0, TWO_PI);
+  sctx.arc(24, 18, 18, 0, TWO_PI);
   sctx.fill();
 
   // Gold sleigh runner & struts
   sctx.strokeStyle = '#fbbf24';
-  sctx.lineWidth = 1.2;
+  sctx.lineWidth = 1.9;
   sctx.lineCap = 'round';
   sctx.beginPath();
-  sctx.moveTo(3.5, 17);
-  sctx.lineTo(17.5, 16.5);
-  sctx.quadraticCurveTo(20.5, 16.2, 20.5, 13.8);
-  sctx.moveTo(7, 16.9);
-  sctx.lineTo(7, 14.5);
-  sctx.moveTo(14, 16.6);
-  sctx.lineTo(14, 14.5);
+  sctx.moveTo(4, 27.5);
+  sctx.lineTo(28, 27);
+  sctx.quadraticCurveTo(33.5, 26.5, 33, 22);
+  sctx.moveTo(10, 27.3);
+  sctx.lineTo(10, 23.5);
+  sctx.moveTo(22, 27.1);
+  sctx.lineTo(22, 23.5);
   sctx.stroke();
 
-  // Tiny gift sack at the back
+  // Bulging toy sack & wrapped gift at the back
   sctx.fillStyle = '#b45309';
   sctx.beginPath();
-  sctx.arc(6.2, 10, 2.3, 0, TWO_PI);
+  sctx.arc(9.5, 16.5, 4.2, 0, TWO_PI);
   sctx.fill();
 
-  // Sleigh body
+  sctx.fillStyle = sleighColor === '#22c55e' ? '#ef4444' : '#22c55e';
+  sctx.fillRect(5.2, 11.8, 4.4, 4.4);
+  sctx.strokeStyle = '#fbbf24';
+  sctx.lineWidth = 0.8;
+  sctx.beginPath();
+  sctx.moveTo(7.4, 11.8);
+  sctx.lineTo(7.4, 16.2);
+  sctx.moveTo(5.2, 14.0);
+  sctx.lineTo(9.6, 14.0);
+  sctx.stroke();
+
+  // Curved sleigh body + gold rim trim
   sctx.fillStyle = sleighColor;
   sctx.beginPath();
-  sctx.moveTo(4, 11.2);
-  sctx.lineTo(8.5, 11.8);
-  sctx.lineTo(13, 11.5);
-  sctx.lineTo(17.8, 10.6);
-  sctx.quadraticCurveTo(18.5, 14.8, 15.5, 15);
-  sctx.lineTo(5.5, 15);
-  sctx.quadraticCurveTo(3.8, 14.2, 4, 11.2);
+  sctx.moveTo(5.5, 18.2);
+  sctx.lineTo(13, 19);
+  sctx.lineTo(21, 18.8);
+  sctx.lineTo(28.5, 16.5);
+  sctx.quadraticCurveTo(29.5, 24, 24.5, 24.2);
+  sctx.lineTo(8, 24.2);
+  sctx.quadraticCurveTo(5, 23, 5.5, 18.2);
   sctx.closePath();
   sctx.fill();
 
-  // Little Santa
+  sctx.strokeStyle = '#fbbf24';
+  sctx.lineWidth = 1.2;
+  sctx.beginPath();
+  sctx.moveTo(5.5, 18.2);
+  sctx.lineTo(13, 19);
+  sctx.lineTo(21, 18.8);
+  sctx.lineTo(28.5, 16.5);
+  sctx.stroke();
+
+  // Prominent Santa sitting above the sleigh rim
   sctx.fillStyle = '#dc2626';
   sctx.beginPath();
-  sctx.arc(11.4, 10.6, 2.2, 0, TWO_PI);
+  sctx.arc(17.5, 17.5, 4.4, 0, TWO_PI);
   sctx.fill();
 
-  sctx.fillStyle = '#fed7aa';
+  // Arm & white fur cuff holding the reins
+  sctx.strokeStyle = '#dc2626';
+  sctx.lineWidth = 2.6;
   sctx.beginPath();
-  sctx.arc(11.6, 7.8, 1.6, 0, TWO_PI);
-  sctx.fill();
-
-  sctx.fillStyle = '#f8fafc';
-  sctx.beginPath();
-  sctx.arc(12.2, 9.1, 1.5, 0, TWO_PI);
-  sctx.fill();
-
-  // Pointy Santa hat & pom-pom
-  sctx.fillStyle = '#dc2626';
-  sctx.beginPath();
-  sctx.moveTo(9.8, 6.8);
-  sctx.lineTo(13.2, 6.8);
-  sctx.lineTo(8.1, 4.1);
-  sctx.closePath();
-  sctx.fill();
-
-  sctx.strokeStyle = '#f8fafc';
-  sctx.lineWidth = 1.1;
-  sctx.beginPath();
-  sctx.moveTo(9.8, 6.8);
-  sctx.lineTo(13.2, 6.8);
+  sctx.moveTo(19.5, 16.8);
+  sctx.lineTo(24.3, 15.3);
   sctx.stroke();
 
   sctx.fillStyle = '#ffffff';
   sctx.beginPath();
-  sctx.arc(8.1, 4.1, 1.0, 0, TWO_PI);
+  sctx.arc(24.3, 15.3, 1.35, 0, TWO_PI);
   sctx.fill();
 
-  // Reins
-  sctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-  sctx.lineWidth = 0.7;
+  sctx.fillStyle = '#dc2626';
   sctx.beginPath();
-  sctx.moveTo(14.5, 10.6);
-  sctx.lineTo(25.2, 10.3);
+  sctx.arc(25.3, 15.2, 1.15, 0, TWO_PI);
+  sctx.fill();
+
+  // Rosy Santa face, eye & cheek
+  sctx.fillStyle = '#fed7aa';
+  sctx.beginPath();
+  sctx.arc(18, 12.2, 3.2, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#1e293b';
+  sctx.beginPath();
+  sctx.arc(19.4, 11.4, 0.65, 0, TWO_PI);
+  sctx.fill();
+
+  sctx.fillStyle = '#f87171';
+  sctx.beginPath();
+  sctx.arc(18.5, 12.5, 0.7, 0, TWO_PI);
+  sctx.fill();
+
+  // Big fluffy white Santa beard
+  sctx.fillStyle = '#ffffff';
+  sctx.beginPath();
+  sctx.arc(18.8, 14.6, 2.8, 0, TWO_PI);
+  sctx.arc(17.1, 14.4, 2.0, 0, TWO_PI);
+  sctx.arc(20.3, 13.7, 1.8, 0, TWO_PI);
+  sctx.arc(19.9, 12.9, 1.1, 0, TWO_PI);
+  sctx.fill();
+
+  // Wind-swept pointy red Santa hat, thick white brim & oversized pom-pom
+  sctx.fillStyle = '#dc2626';
+  sctx.beginPath();
+  sctx.moveTo(14.4, 10.2);
+  sctx.lineTo(21.1, 10.2);
+  sctx.quadraticCurveTo(16.5, 6.2, 11.2, 4.2);
+  sctx.closePath();
+  sctx.fill();
+
+  sctx.strokeStyle = '#ffffff';
+  sctx.lineWidth = 2.3;
+  sctx.beginPath();
+  sctx.moveTo(14.3, 10.2);
+  sctx.lineTo(21.2, 10.2);
+  sctx.stroke();
+
+  sctx.fillStyle = '#ffffff';
+  sctx.beginPath();
+  sctx.arc(11.2, 4.2, 2.0, 0, TWO_PI);
+  sctx.fill();
+
+  // Gold reins
+  sctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+  sctx.lineWidth = 0.9;
+  sctx.beginPath();
+  sctx.moveTo(25.3, 15.2);
+  sctx.lineTo(42.2, 15.1);
   sctx.stroke();
 
   // Prancing reindeer legs
   sctx.strokeStyle = '#92400e';
-  sctx.lineWidth = 1.05;
+  sctx.lineWidth = 1.6;
   sctx.beginPath();
-  sctx.moveTo(23.5, 12.2);
-  sctx.lineTo(21.4, 15.2);
-  sctx.moveTo(24.6, 12.2);
-  sctx.lineTo(24.0, 15.6);
-  sctx.moveTo(27.2, 11.7);
-  sctx.lineTo(30.4, 13.3);
-  sctx.moveTo(26.8, 12.0);
-  sctx.lineTo(28.2, 15.0);
+  sctx.moveTo(37, 19.5);
+  sctx.lineTo(34, 24.8);
+  sctx.moveTo(38.8, 19.5);
+  sctx.lineTo(38, 25.5);
+  sctx.moveTo(43.2, 18.8);
+  sctx.lineTo(48.2, 21.5);
+  sctx.moveTo(42.5, 19.2);
+  sctx.lineTo(45.2, 24.5);
   sctx.stroke();
 
-  // Reindeer body, neck, head & tail
+  // Reindeer tail, body, neck & head
   sctx.beginPath();
-  sctx.moveTo(22.2, 11.2);
-  sctx.lineTo(23.3, 12.0);
-  sctx.lineTo(27.4, 11.5);
-  sctx.lineTo(28.8, 8.7);
-  sctx.lineTo(31.0, 8.8);
-  sctx.lineWidth = 2.4;
+  sctx.moveTo(35, 17.6);
+  sctx.lineTo(37, 19.0);
+  sctx.lineTo(43.5, 18.3);
+  sctx.lineWidth = 4.0;
   sctx.stroke();
 
-  // Antlers
-  sctx.strokeStyle = '#d97706';
-  sctx.lineWidth = 0.8;
   sctx.beginPath();
-  sctx.moveTo(28.2, 8.1);
-  sctx.lineTo(27.3, 5.2);
-  sctx.moveTo(27.8, 6.6);
-  sctx.lineTo(29.3, 5.6);
+  sctx.moveTo(43.2, 18.2);
+  sctx.lineTo(45.5, 13.5);
+  sctx.lineTo(49.2, 13.6);
+  sctx.lineWidth = 3.2;
   sctx.stroke();
 
-  // Glowing Rudolph red nose
+  // Forked antlers
+  sctx.strokeStyle = '#f59e0b';
+  sctx.lineWidth = 1.2;
+  sctx.beginPath();
+  sctx.moveTo(44.6, 12.0);
+  sctx.lineTo(43.0, 7.2);
+  sctx.moveTo(43.8, 9.6);
+  sctx.lineTo(46.2, 8.0);
+  sctx.moveTo(43.4, 8.4);
+  sctx.lineTo(41.4, 7.6);
+  sctx.stroke();
+
+  // Prominent glowing Rudolph red nose
   sctx.fillStyle = 'rgba(255, 34, 68, 0.55)';
   sctx.beginPath();
-  sctx.arc(31.5, 8.8, 2.4, 0, TWO_PI);
+  sctx.arc(50.2, 13.5, 4.2, 0, TWO_PI);
   sctx.fill();
 
   sctx.fillStyle = '#ff2244';
   sctx.beginPath();
-  sctx.arc(31.5, 8.8, 1.25, 0, TWO_PI);
+  sctx.arc(50.2, 13.5, 2.1, 0, TWO_PI);
   sctx.fill();
 
   sctx.fillStyle = '#ffffff';
   sctx.beginPath();
-  sctx.arc(31.3, 8.5, 0.45, 0, TWO_PI);
+  sctx.arc(49.8, 13.0, 0.75, 0, TWO_PI);
   sctx.fill();
 }
 
