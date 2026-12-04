@@ -133,17 +133,11 @@ if [ "$WRITE_ENV" = true ]; then
     CF_TOKEN="$(prompt_value "Cloudflare Radar API token (optional, press Enter to skip): " "" true)"
   fi
 
-  INGEST_VAL="${INGEST_TOKEN:-}"
-  if [ -z "$INGEST_VAL" ] && [ "$HAS_TTY" = true ]; then
-    INGEST_VAL="$(prompt_value "Splunk / firewall ingest Bearer token (optional, press Enter to disable): " "" true)"
-  fi
-
   {
     printf "PORT=%s\n" "$PORT_VAL"
     printf "CLOUDFLARE_API_TOKEN=%s\n" "$CF_TOKEN"
     printf "RADAR_POLL_INTERVAL=5m\n"
     printf "RADAR_CACHE_TTL=30m\n"
-    printf "INGEST_TOKEN=%s\n" "$INGEST_VAL"
     printf "PING_RATE_MIN=3.0\n"
     printf "PING_RATE_MAX=5.0\n"
     printf "MAX_SSE_CLIENTS=200\n"

@@ -13,7 +13,6 @@ type Config struct {
 	CloudflareAPIToken string
 	RadarPollInterval  time.Duration
 	RadarCacheTTL      time.Duration
-	IngestToken        string
 	PingRateMin        float64
 	PingRateMax        float64
 	MaxSSEClients      int
@@ -26,7 +25,6 @@ func Load() Config {
 		CloudflareAPIToken: strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN")),
 		RadarPollInterval:  getEnvDuration("RADAR_POLL_INTERVAL", 5*time.Minute),
 		RadarCacheTTL:      getEnvDuration("RADAR_CACHE_TTL", 30*time.Minute),
-		IngestToken:        strings.TrimSpace(os.Getenv("INGEST_TOKEN")),
 		PingRateMin:        getEnvFloat("PING_RATE_MIN", 3.0),
 		PingRateMax:        getEnvFloat("PING_RATE_MAX", 5.0),
 		MaxSSEClients:      getEnvInt("MAX_SSE_CLIENTS", 200),

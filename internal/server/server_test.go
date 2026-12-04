@@ -7,145 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"threat-map/internal/feed"
 )
 
-func TestIngest_DisabledReturns404(t *testing.T) {
-	hub := NewHub(10)
-	h := NewHandler(Options{
-		Hub:         hub,
-		IngestToken: "",
-		Inject:      func(string, string) {},
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/ingest", strings.NewReader(`{"src":"US","dst":"GB"}`))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 when ingest disabled, got %d", rec.Code)
-	}
-}
-
-func TestIngest_AuthAndPayloads(t *testing.T) {
-	var mu sync.Mutex
-	var injected [][2]string
-
-	hub := NewHub(10)
-	h := NewHandler(Options{
-		Hub:         hub,
-		IngestToken: "secret-token",
-		Inject: func(src, dst string) {
-			mu.Lock()
-			defer mu.Unlock()
-			injected = append(injected, [2]string{src, dst})
-		},
-	})
-
-	cases := []struct {
-		name       string
-		auth       string
-		body       string
-		wantStatus int
-		wantCount  int
-	}{
-		{
-			name:       "missing auth",
-			auth:       "",
-			body:       `{"src":"US","dst":"GB"}`,
-			wantStatus: http.StatusUnauthorized,
-		},
-		{
-			name:       "wrong token",
-			auth:       "Bearer wrong",
-			body:       `{"src":"US","dst":"GB"}`,
-			wantStatus: http.StatusUnauthorized,
-		},
-		{
-			name:       "single generic object strips extra fields",
-			auth:       "Bearer secret-token",
-			body:       `{"src":"cn","dst":"gb","src_ip":"198.51.100.1"}`,
-			wantStatus: http.StatusAccepted,
-			wantCount:  1,
-		},
-		{
-			name:       "splunk webhook envelope",
-			auth:       "Bearer secret-token",
-			body:       `{"sid":"scheduler_1","result":{"src_country":"jp","dst_country":"de","src_ip":"203.0.113.5"}}`,
-			wantStatus: http.StatusAccepted,
-			wantCount:  1,
-		},
-		{
-			name:       "batch array filters invalid codes",
-			auth:       "Bearer secret-token",
-			body:       `[{"src":"US","dst":"FR"},{"src":"ZZ","dst":"GB"}]`,
-			wantStatus: http.StatusAccepted,
-			wantCount:  1,
-		},
-		{
-			name:       "no valid pairs returns 400",
-			auth:       "Bearer secret-token",
-			body:       `{"src":"ZZ","dst":"GB"}`,
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "malformed json returns 400",
-			auth:       "Bearer secret-token",
-			body:       `{not-json`,
-			wantStatus: http.StatusBadRequest,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			mu.Lock()
-			injected = nil
-			mu.Unlock()
-
-			req := httptest.NewRequest(http.MethodPost, "/api/ingest", strings.NewReader(tc.body))
-			if tc.auth != "" {
-				req.Header.Set("Authorization", tc.auth)
-			}
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status=%d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
-			}
-
-			if tc.wantStatus == http.StatusAccepted {
-				var resp struct {
-					Accepted int `json:"accepted"`
-				}
-				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-					t.Fatalf("invalid json response: %v", err)
-				}
-				if resp.Accepted != tc.wantCount {
-					t.Fatalf("accepted=%d, want %d", resp.Accepted, tc.wantCount)
-				}
-				mu.Lock()
-				gotLen := len(injected)
-				mu.Unlock()
-				if gotLen != tc.wantCount {
-					t.Fatalf("injected=%d, want %d", gotLen, tc.wantCount)
-				}
-			}
-		})
-	}
-}
-
 func TestSSEHub_BroadcastAndMaxClients(t *testing.T) {
 	hub := NewHub(1)
 	h := NewHandler(Options{
-		Hub:         hub,
-		IngestToken: "tok",
-		Inject: func(src, dst string) {
-			hub.Broadcast(feed.Event{S: src, D: dst})
-		},
+		Hub: hub,
 	})
 
 	srv := httptest.NewServer(h)

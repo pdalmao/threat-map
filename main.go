@@ -34,11 +34,9 @@ func main() {
 	go emitter.Start(ctx)
 
 	handler := server.NewHandler(server.Options{
-		Hub:         hub,
-		IngestToken: cfg.IngestToken,
-		Inject:      emitter.Inject,
-		Status:      poller.Status,
-		WebFS:       webFS,
+		Hub:    hub,
+		Status: poller.Status,
+		WebFS:  webFS,
 	})
 
 	// WriteTimeout is intentionally left at 0 so long-lived SSE streams remain open.

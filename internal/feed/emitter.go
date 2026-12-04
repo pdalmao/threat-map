@@ -19,8 +19,7 @@ type CorridorSource interface {
 	Corridors() []Corridor
 }
 
-// Emitter schedules weighted corridor events at a lively configurable cadence
-// and supports immediate injection of live webhook events.
+// Emitter schedules weighted corridor events at a lively configurable cadence.
 type Emitter struct {
 	source  CorridorSource
 	minRate float64
@@ -68,11 +67,6 @@ func (e *Emitter) Start(ctx context.Context) {
 			}
 		}
 	}
-}
-
-// Inject forwards an externally ingested country pair immediately into the live stream.
-func (e *Emitter) Inject(src, dst string) {
-	e.emit(Event{S: src, D: dst, K: KindL3})
 }
 
 func (e *Emitter) nextDelay() time.Duration {

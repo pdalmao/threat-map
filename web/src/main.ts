@@ -27,6 +27,10 @@ interface StatusPayload {
 
 const STATUS_POLL_MS = 60_000;
 
+function isChristmasSeason(now = new Date()): boolean {
+  return now.getMonth() === 11 && now.getDate() >= 1 && now.getDate() <= 25;
+}
+
 function loadStoredAutoCycle(): boolean {
   try {
     const saved = window.localStorage.getItem(AUTO_CYCLE_KEY);
@@ -66,7 +70,8 @@ function parseQueryFlags(): {
   const ticker = params.get('ticker') !== '0';
   const legend = params.get('key') !== '0';
   const stats = params.get('stats') === '1';
-  const xmas = params.get('xmas') === '1';
+  const xmasParam = params.get('xmas');
+  const xmas = xmasParam === '1' ? true : xmasParam === '0' ? false : isChristmasSeason();
 
   const perfParam = params.get('perf')?.toLowerCase();
   const perfMode: PerfMode =

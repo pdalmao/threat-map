@@ -12,11 +12,9 @@ import (
 
 // Options configures the HTTP server router.
 type Options struct {
-	Hub         *Hub
-	IngestToken string
-	Inject      IngestFunc
-	Status      func() feed.Status
-	WebFS       fs.FS
+	Hub    *Hub
+	Status func() feed.Status
+	WebFS  fs.FS
 }
 
 // NewHandler wires the API endpoints, health check, and embedded static frontend.
@@ -24,7 +22,6 @@ func NewHandler(opts Options) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.Handle("/api/stream", opts.Hub)
-	mux.Handle("/api/ingest", newIngestHandler(opts.IngestToken, opts.Inject))
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
