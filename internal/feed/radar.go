@@ -183,6 +183,36 @@ func (p *Poller) Start(ctx context.Context) {
 	}
 }
 
+// Status describes whether the feed is currently using a fresh Cloudflare Radar snapshot
+// or the built-in global fallback pool, along with the last successful poll timestamp.
+type Status struct {
+	Source   string `json:"source"`
+	PolledAt string `json:"polled_at,omitempty"`
+}
+
+// Status returns the current feed source and the last successful Radar poll timestamp.
+func (p *Poller) Status() Status {
+	p.mu.RLock()
+	hasSnapshot := len(p.snapshot) > 0
+	updatedAt := p.updatedAt
+	p.mu.RUnlock()
+
+	polledAt := ""
+	if !updatedAt.IsZero() {
+		polledAt = updatedAt.UTC().Format(time.RFC3339)
+	}
+	if hasSnapshot && time.Since(updatedAt) <= p.cacheTTL {
+		return Status{
+			Source:   "radar",
+			PolledAt: polledAt,
+		}
+	}
+	return Status{
+		Source:   "fallback",
+		PolledAt: polledAt,
+	}
+}
+
 // Corridors returns the current active weighted corridor pool.
 func (p *Poller) Corridors() []Corridor {
 	p.mu.RLock()

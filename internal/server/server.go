@@ -1,10 +1,13 @@
 package server
 
 import (
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+
+	"threat-map/internal/feed"
 )
 
 // Options configures the HTTP server router.
@@ -12,6 +15,7 @@ type Options struct {
 	Hub         *Hub
 	IngestToken string
 	Inject      IngestFunc
+	Status      func() feed.Status
 	WebFS       fs.FS
 }
 
@@ -21,6 +25,22 @@ func NewHandler(opts Options) http.Handler {
 
 	mux.Handle("/api/stream", opts.Hub)
 	mux.Handle("/api/ingest", newIngestHandler(opts.IngestToken, opts.Inject))
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		st := feed.Status{Source: "fallback"}
+		if opts.Status != nil {
+			st = opts.Status()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(st)
+		}
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -1,6 +1,11 @@
 import './styles.css';
 import { getCountryMeta } from './data/countries';
-import { ThreatScene, type AttackKind } from './map/arcs';
+import {
+  COLOR_XMAS_L3,
+  COLOR_XMAS_L7,
+  ThreatScene,
+  type AttackKind,
+} from './map/arcs';
 import { MapControls, type MapMode } from './map/controls';
 import { MapRenderer, type PerfMode, type RenderStats } from './map/renderer';
 import { HudController } from './ui/hud';
@@ -14,6 +19,13 @@ interface StreamPayload {
   d: string;
   k?: string;
 }
+
+interface StatusPayload {
+  source: string;
+  polled_at?: string;
+}
+
+const STATUS_POLL_MS = 60_000;
 
 function loadStoredAutoCycle(): boolean {
   try {
@@ -47,12 +59,14 @@ function parseQueryFlags(): {
   perfMode: PerfMode;
   maxFps?: number;
   stats: boolean;
+  xmas: boolean;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode: MapMode = params.get('mode')?.toLowerCase() === '3d' ? '3d' : '2d';
   const ticker = params.get('ticker') !== '0';
   const legend = params.get('key') !== '0';
   const stats = params.get('stats') === '1';
+  const xmas = params.get('xmas') === '1';
 
   const perfParam = params.get('perf')?.toLowerCase();
   const perfMode: PerfMode =
@@ -82,7 +96,7 @@ function parseQueryFlags(): {
     }
   }
 
-  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps, stats };
+  return { mode, ticker, legend, autoCycle, cycleMs, perfMode, maxFps, stats, xmas };
 }
 
 function boot(): void {
@@ -100,12 +114,19 @@ function boot(): void {
     perfMode,
     maxFps,
     stats,
+    xmas,
   } = parseQueryFlags();
   let autoCycle = initialAuto;
   let cycleTimer: number | null = null;
   let fadeTimer: number | null = null;
 
-  const scene = new ThreatScene();
+  if (xmas) {
+    document.body.classList.add('theme-xmas');
+  }
+
+  const scene = new ThreatScene(
+    xmas ? { l3: COLOR_XMAS_L3, l7: COLOR_XMAS_L7 } : undefined,
+  );
   const controls = new MapControls(canvas, mode);
 
   const scheduleCycle = (delayMs = cycleMs) => {
@@ -178,9 +199,29 @@ function boot(): void {
     };
   }
 
-  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps, onStats });
+  const renderer = new MapRenderer(canvas, scene, controls, { perfMode, maxFps, xmas, onStats });
   renderer.start();
   scheduleCycle(cycleMs);
+
+  const fetchFeedStatus = () => {
+    fetch('/api/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? (res.json() as Promise<StatusPayload>) : null))
+      .then((data) => {
+        if (data && typeof data.source === 'string') {
+          hud.setFeedStatus(data.source, data.polled_at);
+        }
+      })
+      .catch(() => {
+        // Ignore transient status fetch errors.
+      });
+  };
+
+  fetchFeedStatus();
+  const statusTimer = window.setInterval(() => {
+    if (!document.hidden) {
+      fetchFeedStatus();
+    }
+  }, STATUS_POLL_MS);
 
   let eventSource: EventSource | null = null;
   let reconnectTimer: number | null = null;
@@ -196,6 +237,7 @@ function boot(): void {
 
     eventSource.onopen = () => {
       backoffMs = 1000;
+      fetchFeedStatus();
     };
 
     eventSource.onmessage = (msg) => {
@@ -231,12 +273,16 @@ function boot(): void {
   };
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !eventSource && reconnectTimer === null) {
-      connect();
+    if (!document.hidden) {
+      fetchFeedStatus();
+      if (!eventSource && reconnectTimer === null) {
+        connect();
+      }
     }
   });
 
   window.addEventListener('beforeunload', () => {
+    window.clearInterval(statusTimer);
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;

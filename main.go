@@ -37,6 +37,7 @@ func main() {
 		Hub:         hub,
 		IngestToken: cfg.IngestToken,
 		Inject:      emitter.Inject,
+		Status:      poller.Status,
 		WebFS:       webFS,
 	})
 

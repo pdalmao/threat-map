@@ -242,3 +242,37 @@ func TestHealthzAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("missing Referrer-Policy header")
 	}
 }
+
+func TestStatusEndpoint(t *testing.T) {
+	h := NewHandler(Options{
+		Hub: NewHub(5),
+		Status: func() feed.Status {
+			return feed.Status{
+				Source:   "radar",
+				PolledAt: "2026-12-04T17:30:00Z",
+			}
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type, got %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+
+	var got feed.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("failed decoding status JSON: %v", err)
+	}
+	if got.Source != "radar" || got.PolledAt != "2026-12-04T17:30:00Z" {
+		t.Fatalf("unexpected status payload: %+v", got)
+	}
+}

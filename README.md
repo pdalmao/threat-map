@@ -52,6 +52,7 @@ For wallboard monitors or kiosk browsers, you can control the initial view via q
 - `?perf=low` / `?perf=high` — Force low-power mode (`1080p`, unlocked FPS unless capped via `?fps=`, fewer concurrent arcs, single impact ripples, and 3D dot-matrix globe) or full 4K 60 FPS wireframe rendering; defaults to `auto`, which detects low-power hardware and steps down automatically if frame times rise.
 - `?fps=30` — Cap the render frame rate (`10`–`60`) to reduce CPU load on low-power SOC TV screens or kiosk displays.
 - `?stats=1` — Show a top-left live performance overlay (FPS, JS draw time, active tier/globe mode, resolution, and dirty-rect percentage) for testing throttled browsers or TVs.
+- `?xmas=1` — Enable the festive Christmas theme with a red/green palette, twinkling top fairy lights, and gentle falling snow.
 
 ## Configuration
 

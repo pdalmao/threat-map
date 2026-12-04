@@ -4,6 +4,13 @@ export type AttackKind = 'l3' | 'l7';
 
 export const COLOR_L3 = '#22d3ee'; // electric cyan — L3/L4 Network DDoS
 export const COLOR_L7 = '#10b981'; // emerald — L7 App / HTTP
+export const COLOR_XMAS_L3 = '#ef4444'; // festive red — L3/L4 Network DDoS
+export const COLOR_XMAS_L7 = '#22c55e'; // festive green — L7 App / HTTP
+
+export interface ThreatPalette {
+  l3: string;
+  l7: string;
+}
 
 export const ARC_STEPS = 20;
 
@@ -155,6 +162,11 @@ export class ThreatScene {
 
   private maxArcs = DEFAULT_MAX_ARCS;
   private maxRipples = DEFAULT_MAX_RIPPLES;
+  private palette: ThreatPalette;
+
+  constructor(palette: ThreatPalette = { l3: COLOR_L3, l7: COLOR_L7 }) {
+    this.palette = palette;
+  }
 
   setLimits(maxArcs: number, maxRipples: number): void {
     this.maxArcs = Math.max(1, maxArcs);
@@ -168,7 +180,7 @@ export class ThreatScene {
   }
 
   addEvent(src: CountryMeta, dst: CountryMeta, now: number, kind: AttackKind = 'l3'): string {
-    const color = kind === 'l7' ? COLOR_L7 : COLOR_L3;
+    const color = kind === 'l7' ? this.palette.l7 : this.palette.l3;
 
     const isDomestic = src.code === dst.code;
     const flightMs = isDomestic ? 850 + Math.random() * 250 : 1150 + Math.random() * 400;

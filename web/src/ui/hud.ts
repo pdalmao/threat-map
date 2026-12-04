@@ -24,6 +24,7 @@ export class HudController {
   private tickerBox: HTMLElement;
   private tickerList: HTMLElement;
   private legendBox: HTMLElement;
+  private legendPolled: HTMLElement;
   private tickerEnabled: boolean;
 
   private slots: TickerSlot[] = [];
@@ -45,6 +46,7 @@ export class HudController {
     this.tickerBox = mustElement('ticker');
     this.tickerList = mustElement('ticker-list');
     this.legendBox = mustElement('legend');
+    this.legendPolled = mustElement('legend-polled');
     this.tickerEnabled = tickerEnabled;
 
     if (!this.tickerEnabled) {
@@ -75,6 +77,24 @@ export class HudController {
   setAutoCycle(enabled: boolean): void {
     this.btnAuto.classList.toggle('active', enabled);
     this.btnAuto.setAttribute('aria-pressed', String(enabled));
+  }
+
+  setFeedStatus(source: string, polledAt?: string): void {
+    let timeText = '';
+    if (polledAt) {
+      const d = new Date(polledAt);
+      if (!Number.isNaN(d.getTime())) {
+        timeText = d.toLocaleTimeString('en-GB', { hour12: false });
+      }
+    }
+
+    if (source === 'radar' && timeText) {
+      this.legendPolled.textContent = `Feed polled at ${timeText}`;
+    } else if (timeText) {
+      this.legendPolled.textContent = `Fallback · last polled ${timeText}`;
+    } else {
+      this.legendPolled.textContent = 'Using fallback pool';
+    }
   }
 
   pushTicker(srcName: string, dstName: string, kind: AttackKind): void {

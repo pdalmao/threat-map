@@ -69,6 +69,9 @@ func TestMergeCorridors(t *testing.T) {
 func TestPoller_FallbackAndRefresh(t *testing.T) {
 	// Empty token uses fallback seamlessly.
 	emptyPoller := NewPoller("", time.Minute, 5*time.Minute)
+	if st := emptyPoller.Status(); st.Source != "fallback" || st.PolledAt != "" {
+		t.Fatalf("expected fallback status with empty PolledAt, got %+v", st)
+	}
 	gotFallback := emptyPoller.Corridors()
 	if len(gotFallback) != len(FallbackCorridors()) {
 		t.Fatalf("expected fallback pool length %d, got %d", len(FallbackCorridors()), len(gotFallback))
@@ -102,7 +105,16 @@ func TestPoller_FallbackAndRefresh(t *testing.T) {
 
 	poller := NewPoller("test-radar-token", time.Hour, 5*time.Minute)
 	poller.SetBaseURL(srv.URL)
+	if st := poller.Status(); st.Source != "fallback" || st.PolledAt != "" {
+		t.Fatalf("expected fallback status prior to refresh, got %+v", st)
+	}
 	poller.refresh(context.Background())
+
+	if st := poller.Status(); st.Source != "radar" || st.PolledAt == "" {
+		t.Fatalf("expected radar status with PolledAt after refresh, got %+v", st)
+	} else if _, parseErr := time.Parse(time.RFC3339, st.PolledAt); parseErr != nil {
+		t.Fatalf("expected valid RFC3339 PolledAt, got %q: %v", st.PolledAt, parseErr)
+	}
 
 	corridors := poller.Corridors()
 	if len(corridors) != 2 {
@@ -118,5 +130,8 @@ func TestPoller_FallbackAndRefresh(t *testing.T) {
 	poller.mu.Unlock()
 	if got := poller.Corridors(); len(got) != len(FallbackCorridors()) {
 		t.Fatalf("expected fallback after TTL expiry, got %d corridors", len(got))
+	}
+	if st := poller.Status(); st.Source != "fallback" || st.PolledAt == "" {
+		t.Fatalf("expected fallback status with preserved PolledAt after TTL expiry, got %+v", st)
 	}
 }

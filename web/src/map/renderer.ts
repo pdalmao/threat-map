@@ -8,7 +8,7 @@ import {
 } from 'd3-geo';
 import { feature, merge, mesh } from 'topojson-client';
 import worldAtlas from 'visionscarto-world-atlas/world/110m.json';
-import { ARC_STEPS, COLOR_L7, ThreatScene, type ArcItem } from './arcs';
+import { ARC_STEPS, ThreatScene, type ArcItem, type AttackKind } from './arcs';
 import type { MapControls, MapMode } from './controls';
 import { buildDotMatrix, type DotMatrixData } from './dotmatrix';
 
@@ -27,6 +27,7 @@ export interface RenderStats {
 export interface RendererOptions {
   perfMode?: PerfMode;
   maxFps?: number;
+  xmas?: boolean;
   onStats?: (stats: RenderStats) => void;
 }
 
@@ -74,8 +75,11 @@ const DEG2RAD = Math.PI / 180;
 const TWO_PI = Math.PI * 2;
 const MAX_VISIBLE_LABELS = 5;
 const SPRITE_LOGICAL_SIZE = 18;
+const BULB_SPRITE_LOGICAL_SIZE = 16;
 const DOMESTIC_STEPS = 20;
-const MAX_DIRTY_RECTS = 160;
+const MAX_DIRTY_RECTS = 260;
+const MAX_SNOW_FLAKES = 65;
+const MAX_FAIRY_BULBS = 120;
 
 interface WorldFeature {
   type: 'Feature';
@@ -107,8 +111,13 @@ function detectLowHardware(): boolean {
   return lowCores || lowMemory;
 }
 
-function buildGlowSprite(canvas: HTMLCanvasElement, rgb: string, scale: number): void {
-  const pxSize = Math.max(18, Math.ceil(SPRITE_LOGICAL_SIZE * scale));
+function buildGlowSprite(
+  canvas: HTMLCanvasElement,
+  rgb: string,
+  scale: number,
+  logicalSize = SPRITE_LOGICAL_SIZE,
+): void {
+  const pxSize = Math.max(logicalSize, Math.ceil(logicalSize * scale));
   if (canvas.width !== pxSize || canvas.height !== pxSize) {
     canvas.width = pxSize;
     canvas.height = pxSize;
@@ -117,11 +126,12 @@ function buildGlowSprite(canvas: HTMLCanvasElement, rgb: string, scale: number):
   if (!sctx) {
     return;
   }
-  sctx.setTransform(pxSize / SPRITE_LOGICAL_SIZE, 0, 0, pxSize / SPRITE_LOGICAL_SIZE, 0, 0);
-  sctx.clearRect(0, 0, SPRITE_LOGICAL_SIZE, SPRITE_LOGICAL_SIZE);
+  sctx.setTransform(pxSize / logicalSize, 0, 0, pxSize / logicalSize, 0, 0);
+  sctx.clearRect(0, 0, logicalSize, logicalSize);
 
-  const half = SPRITE_LOGICAL_SIZE * 0.5;
-  const grad = sctx.createRadialGradient(half, half, 0.5, half, half, 8);
+  const half = logicalSize * 0.5;
+  const radius = half - 1;
+  const grad = sctx.createRadialGradient(half, half, 0.5, half, half, radius);
   grad.addColorStop(0, 'rgba(236, 254, 255, 1)');
   grad.addColorStop(0.24, `rgba(${rgb}, 0.92)`);
   grad.addColorStop(0.55, `rgba(${rgb}, 0.34)`);
@@ -129,7 +139,7 @@ function buildGlowSprite(canvas: HTMLCanvasElement, rgb: string, scale: number):
 
   sctx.fillStyle = grad;
   sctx.beginPath();
-  sctx.arc(half, half, 8, 0, TWO_PI);
+  sctx.arc(half, half, radius, 0, TWO_PI);
   sctx.fill();
 }
 
@@ -166,6 +176,7 @@ export class MapRenderer {
   private controls: MapControls;
   private perfMode: PerfMode;
   private maxFps?: number;
+  private xmas: boolean;
   private onStats?: (stats: RenderStats) => void;
 
   private width = 0;
@@ -180,7 +191,22 @@ export class MapRenderer {
 
   private spriteL3: HTMLCanvasElement;
   private spriteL7: HTMLCanvasElement;
+  private bulbSprites: HTMLCanvasElement[] = [];
   private spriteScale = 0;
+
+  // Christmas snow and fairy-light typed buffers (populated only when ?xmas=1).
+  private snowInitialised = false;
+  private snowX = new Float32Array(MAX_SNOW_FLAKES);
+  private snowY = new Float32Array(MAX_SNOW_FLAKES);
+  private snowVy = new Float32Array(MAX_SNOW_FLAKES);
+  private snowPhase = new Float32Array(MAX_SNOW_FLAKES);
+  private snowSize = new Uint8Array(MAX_SNOW_FLAKES);
+  private snowLayer = new Uint8Array(MAX_SNOW_FLAKES);
+  private bulbCount = 0;
+  private bulbX = new Float32Array(MAX_FAIRY_BULBS);
+  private bulbY = new Float32Array(MAX_FAIRY_BULBS);
+  private bulbColor = new Uint8Array(MAX_FAIRY_BULBS);
+  private bulbPhase = new Float32Array(MAX_FAIRY_BULBS);
 
   private rawFeatures: WorldFeature[];
   private land2DCollection: GeoPermissibleObjects;
@@ -260,6 +286,7 @@ export class MapRenderer {
     this.lastMode = controls.mode;
     this.perfMode = options.perfMode ?? 'auto';
     this.maxFps = options.maxFps;
+    this.xmas = options.xmas ?? false;
     this.onStats = options.onStats;
 
     if (this.perfMode === 'high') {
@@ -282,6 +309,11 @@ export class MapRenderer {
 
     this.spriteL3 = document.createElement('canvas');
     this.spriteL7 = document.createElement('canvas');
+    if (this.xmas) {
+      for (let i = 0; i < 4; i++) {
+        this.bulbSprites.push(document.createElement('canvas'));
+      }
+    }
 
     const topology = worldAtlas as unknown as Parameters<typeof feature>[0];
     const objects = (
@@ -409,6 +441,9 @@ export class MapRenderer {
 
       this.controls.tick(dtSec, now);
       this.scene.update(now);
+      if (this.xmas) {
+        this.updateSnow(dtSec, now, this.tierIndex === 2 ? 40 : MAX_SNOW_FLAKES);
+      }
 
       const t0 = performance.now();
       this.draw(now, tier);
@@ -495,8 +530,26 @@ export class MapRenderer {
 
     if (Math.abs(this.spriteScale - this.renderScale) > 0.01) {
       this.spriteScale = this.renderScale;
-      buildGlowSprite(this.spriteL3, '34, 211, 238', this.renderScale);
-      buildGlowSprite(this.spriteL7, '16, 185, 129', this.renderScale);
+      if (this.xmas) {
+        buildGlowSprite(this.spriteL3, '239, 68, 68', this.renderScale);
+        buildGlowSprite(this.spriteL7, '34, 197, 94', this.renderScale);
+        const bulbRgbs = ['239, 68, 68', '34, 197, 94', '251, 191, 36', '186, 230, 253'];
+        for (let i = 0; i < this.bulbSprites.length; i++) {
+          buildGlowSprite(
+            this.bulbSprites[i],
+            bulbRgbs[i],
+            this.renderScale,
+            BULB_SPRITE_LOGICAL_SIZE,
+          );
+        }
+      } else {
+        buildGlowSprite(this.spriteL3, '34, 211, 238', this.renderScale);
+        buildGlowSprite(this.spriteL7, '16, 185, 129', this.renderScale);
+      }
+    }
+
+    if (this.xmas) {
+      this.initSnow();
     }
 
     const padX = Math.max(16, this.width * 0.025);
@@ -572,13 +625,13 @@ export class MapRenderer {
     bctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
     bctx.globalAlpha = 1;
 
-    // Deep matte obsidian background matching the darker wireframe theme
-    bctx.fillStyle = '#02070d';
+    // Deep matte obsidian background (slightly pine-tinted in Christmas mode)
+    bctx.fillStyle = this.xmas ? '#04080a' : '#02070d';
     bctx.fillRect(0, 0, this.width, this.height);
 
     if (mode === '2d') {
       // Minimal tactical grid
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.045)';
+      bctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.05)' : 'rgba(34, 211, 238, 0.045)';
       bctx.lineWidth = 0.75;
       bctx.beginPath();
       for (let r = 1; r <= 4; r++) {
@@ -597,13 +650,13 @@ export class MapRenderer {
       const path = geoPath(this.proj2D, bctx);
       bctx.beginPath();
       path(this.land2DMerged);
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.56)';
+      bctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.56)' : 'rgba(34, 211, 238, 0.56)';
       bctx.lineWidth = 1.1;
       bctx.stroke();
 
       bctx.beginPath();
       path(this.innerBorders2D);
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.15)';
+      bctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 211, 238, 0.15)';
       bctx.lineWidth = 0.6;
       bctx.stroke();
     } else {
@@ -614,29 +667,168 @@ export class MapRenderer {
       // Subtle outer orbital ring
       bctx.beginPath();
       bctx.arc(cx, cy, r * 1.035, 0, TWO_PI);
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.1)';
+      bctx.strokeStyle = this.xmas ? 'rgba(239, 68, 68, 0.18)' : 'rgba(34, 211, 238, 0.1)';
       bctx.lineWidth = 0.8;
       bctx.stroke();
 
       // Dark matte sphere disc
       bctx.beginPath();
       bctx.arc(cx, cy, r, 0, TWO_PI);
-      bctx.fillStyle = '#030a14';
+      bctx.fillStyle = this.xmas ? '#050c09' : '#030a14';
       bctx.fill();
-      bctx.strokeStyle = 'rgba(34, 211, 238, 0.34)';
+      bctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.36)' : 'rgba(34, 211, 238, 0.34)';
       bctx.lineWidth = 1.1;
       bctx.stroke();
+    }
+
+    if (this.xmas) {
+      this.bakeFairyGarland(bctx);
     }
 
     this.backdropMode = mode;
     this.backdropDirty = false;
   }
 
-  private markDirty(x1: number, y1: number, x2: number, y2: number): void {
+  private bakeFairyGarland(bctx: CanvasRenderingContext2D): void {
+    const spanCount = Math.max(3, Math.round(this.width / 140));
+    const dx = this.width / spanCount;
+    const yEnd = 5;
+    const yCtrl = 30;
+
+    bctx.strokeStyle = '#143322';
+    bctx.lineWidth = 1.5;
+    bctx.beginPath();
+    bctx.moveTo(0, yEnd);
+    for (let s = 0; s < spanCount; s++) {
+      const x0 = s * dx;
+      const x2 = (s + 1) * dx;
+      const cx = (x0 + x2) * 0.5;
+      bctx.quadraticCurveTo(cx, yCtrl, x2, yEnd);
+    }
+    bctx.stroke();
+
+    // Precompute bulb coordinates along the scalloped cable and draw dark sockets.
+    let count = 0;
+    const offsets = [0.16, 0.33, 0.5, 0.67, 0.84];
+    bctx.fillStyle = '#0b1c12';
+    for (let s = 0; s < spanCount && count < MAX_FAIRY_BULBS; s++) {
+      const x0 = s * dx;
+      const x2 = (s + 1) * dx;
+      const cx = (x0 + x2) * 0.5;
+      for (let k = 0; k < offsets.length && count < MAX_FAIRY_BULBS; k++) {
+        const t = offsets[k];
+        const u = 1 - t;
+        const bx = u * u * x0 + 2 * u * t * cx + t * t * x2;
+        const by = u * u * yEnd + 2 * u * t * yCtrl + t * t * yEnd + 3;
+        this.bulbX[count] = bx;
+        this.bulbY[count] = by;
+        this.bulbColor[count] = count & 3;
+        this.bulbPhase[count] = (count * 1.37) % TWO_PI;
+        bctx.fillRect(Math.round(bx - 1.5), Math.round(by - 4), 3, 3);
+        count++;
+      }
+    }
+    this.bulbCount = count;
+  }
+
+  private initSnow(): void {
+    if (!this.snowInitialised) {
+      for (let i = 0; i < MAX_SNOW_FLAKES; i++) {
+        const isFront = (i & 2) === 0;
+        this.snowX[i] = Math.random() * this.width;
+        this.snowY[i] = Math.random() * this.height;
+        this.snowLayer[i] = isFront ? 1 : 0;
+        this.snowSize[i] = isFront ? 3 : 2;
+        this.snowVy[i] = isFront ? 28 + Math.random() * 20 : 16 + Math.random() * 14;
+        this.snowPhase[i] = Math.random() * TWO_PI;
+      }
+      this.snowInitialised = true;
+      return;
+    }
+
+    for (let i = 0; i < MAX_SNOW_FLAKES; i++) {
+      if (this.snowX[i] > this.width) {
+        this.snowX[i] = Math.random() * this.width;
+      }
+      if (this.snowY[i] > this.height) {
+        this.snowY[i] = Math.random() * this.height;
+      }
+    }
+  }
+
+  private updateSnow(dtSec: number, now: number, activeCount: number): void {
+    const t = now * 0.0011;
+    for (let i = 0; i < activeCount; i++) {
+      const swayAmp = this.snowLayer[i] === 1 ? 14 : 8;
+      let x = this.snowX[i] + Math.sin(t + this.snowPhase[i]) * swayAmp * dtSec;
+      let y = this.snowY[i] + this.snowVy[i] * dtSec;
+
+      if (y > this.height + 4) {
+        y = -4;
+        x = Math.random() * this.width;
+      } else if (x < -4) {
+        x = this.width + 2;
+      } else if (x > this.width + 4) {
+        x = -2;
+      }
+
+      this.snowX[i] = x;
+      this.snowY[i] = y;
+    }
+  }
+
+  private drawSnow(ctx: CanvasRenderingContext2D, activeCount: number): void {
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.42)';
+    for (let i = 0; i < activeCount; i++) {
+      if (this.snowLayer[i] !== 0) {
+        continue;
+      }
+      const rx = Math.round(this.snowX[i]);
+      const ry = Math.round(this.snowY[i]);
+      const s = this.snowSize[i];
+      ctx.fillRect(rx, ry, s, s);
+      this.markDirty(rx, ry, rx + s, ry + s, 2);
+    }
+
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.78)';
+    for (let i = 0; i < activeCount; i++) {
+      if (this.snowLayer[i] !== 1) {
+        continue;
+      }
+      const rx = Math.round(this.snowX[i]);
+      const ry = Math.round(this.snowY[i]);
+      const s = this.snowSize[i];
+      ctx.fillRect(rx, ry, s, s);
+      this.markDirty(rx, ry, rx + s, ry + s, 2);
+    }
+  }
+
+  private drawFairyLights(ctx: CanvasRenderingContext2D, now: number): void {
+    if (this.bulbCount === 0 || this.bulbSprites.length < 4) {
+      return;
+    }
+    const half = BULB_SPRITE_LOGICAL_SIZE * 0.5;
+    const t = now * 0.0028;
+
+    for (let i = 0; i < this.bulbCount; i++) {
+      const sprite = this.bulbSprites[this.bulbColor[i]];
+      ctx.globalAlpha = 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(t + this.bulbPhase[i]));
+      ctx.drawImage(
+        sprite,
+        this.bulbX[i] - half,
+        this.bulbY[i] - half,
+        BULB_SPRITE_LOGICAL_SIZE,
+        BULB_SPRITE_LOGICAL_SIZE,
+      );
+    }
+    ctx.globalAlpha = 1;
+    this.markDirty(0, 0, this.width, 36, 4);
+  }
+
+  private markDirty(x1: number, y1: number, x2: number, y2: number, pad = 12): void {
     if (this.currFullDirty) {
       return;
     }
-    const pad = 12;
     const scale = this.renderScale;
     const maxW = this.canvas.width;
     const maxH = this.canvas.height;
@@ -716,6 +908,10 @@ export class MapRenderer {
     this.drawRipples(ctx, now, mode, tier.doubleRipple);
     this.drawArcs(ctx, now, mode);
     this.drawLabels(ctx, now, mode);
+    if (this.xmas) {
+      this.drawSnow(ctx, this.tierIndex === 2 ? 40 : MAX_SNOW_FLAKES);
+      this.drawFairyLights(ctx, now);
+    }
     ctx.globalAlpha = 1;
 
     const tmp = this.prevDirty;
@@ -739,13 +935,13 @@ export class MapRenderer {
 
     ctx.beginPath();
     this.path3D(this.land3DCollection);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.52)';
+    ctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.52)' : 'rgba(34, 211, 238, 0.52)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
     ctx.beginPath();
     this.path3D(this.innerBorders3D);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.16)';
+    ctx.strokeStyle = this.xmas ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 211, 238, 0.16)';
     ctx.lineWidth = 0.6;
     ctx.stroke();
 
@@ -843,7 +1039,7 @@ export class MapRenderer {
     const u = dm.unit3D;
     const baseDot = Math.max(2, Math.round(r * 0.0095));
     const half = baseDot * 0.5;
-    ctx.fillStyle = 'rgba(34, 211, 238, 0.48)';
+    ctx.fillStyle = this.xmas ? 'rgba(34, 197, 94, 0.50)' : 'rgba(34, 211, 238, 0.48)';
 
     for (let i = 0; i < dm.count; i++) {
       const i3 = i * 3;
@@ -1100,7 +1296,7 @@ export class MapRenderer {
     ctx.stroke();
 
     if (age <= arc.flightMs) {
-      this.drawGlowSprite(ctx, sx[DOMESTIC_STEPS], sy[DOMESTIC_STEPS], arc.color, fadeAlpha);
+      this.drawGlowSprite(ctx, sx[DOMESTIC_STEPS], sy[DOMESTIC_STEPS], arc.kind, fadeAlpha);
     }
 
     this.markDirty(minX, minY, maxX, maxY);
@@ -1212,7 +1408,7 @@ export class MapRenderer {
     this.stroke2DSlice(ctx, pts, tailIdx + 1, headIdx, tailX, tailY, headX, headY, jumpThresholdSq, false);
 
     if (age <= arc.flightMs && !Number.isNaN(headX)) {
-      this.drawGlowSprite(ctx, headX, headY, arc.color, fadeAlpha);
+      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha);
     }
   }
 
@@ -1398,7 +1594,7 @@ export class MapRenderer {
     );
 
     if (age <= arc.flightMs && headVis) {
-      this.drawGlowSprite(ctx, headX, headY, arc.color, fadeAlpha);
+      this.drawGlowSprite(ctx, headX, headY, arc.kind, fadeAlpha);
     }
   }
 
@@ -1452,10 +1648,10 @@ export class MapRenderer {
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
-    color: string,
+    kind: AttackKind,
     alpha: number,
   ): void {
-    const sprite = color === COLOR_L7 ? this.spriteL7 : this.spriteL3;
+    const sprite = kind === 'l7' ? this.spriteL7 : this.spriteL3;
     const half = SPRITE_LOGICAL_SIZE * 0.5;
     ctx.globalAlpha = alpha;
     ctx.drawImage(sprite, x - half, y - half, SPRITE_LOGICAL_SIZE, SPRITE_LOGICAL_SIZE);
